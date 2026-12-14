@@ -1,7 +1,18 @@
 const express = require("express");
 const Stripe = require("stripe");
 const { ApiError, asyncHandler, serializeUser, isPremiumUser } = require("../utils/helpers");
-const { syncSubscription, upsertTransaction, subscriptionPrice } = require("../services/subscription");
+
+// Stripe integration — NO webhooks anywhere in this project.
+// Premium is a lifetime one-time payment:
+//   1. Vendor (authenticated) asks this API to create a Checkout Session
+//      (mode "payment", server-configured one-time Price ID, quantity 1,
+//      customer_email prefilled from the authenticated account).
+//   2. After paying on Stripe's hosted page, the browser returns with
+//      ?session_id=... and calls POST /api/stripe/verify-payment.
+//   3. This backend independently retrieves the Checkout Session from
+//      Stripe and verifies mode, payment_status, metadata, price and
+//      quantity before flipping `premium` on the Better Auth user doc.
+// The frontend's success message alone never activates Premium.
 
 function getStripe() {
   if (!process.env.STRIPE_SECRET_KEY) return null;
@@ -12,204 +23,216 @@ function getClientUrl() {
   return (process.env.CLIENT_URL || "http://localhost:3000").replace(/\/$/, "");
 }
 
+function stripeNotConfigured(message) {
+  return new ApiError(503, message);
+}
+
 function createStripeRouter(ctx) {
   const { db, verifyToken, verifyRole } = ctx;
   const router = express.Router();
+  const transactions = () => db.collection("transactions");
 
-  // POST /api/stripe/create-checkout-session (vendor only)
+  // POST /api/stripe/create-checkout-session (authenticated vendor only)
   router.post(
     "/create-checkout-session",
     verifyToken,
     verifyRole("vendor"),
     asyncHandler(async (req, res) => {
       const stripe = getStripe();
-      if (!stripe) throw new ApiError(503, "Stripe is not configured on the server (STRIPE_SECRET_KEY missing)");
+      if (!stripe) throw stripeNotConfigured("Stripe is not configured on the server (STRIPE_SECRET_KEY missing)");
       const priceId = process.env.STRIPE_PRICE_ID;
-      if (!priceId) throw new ApiError(503, "Premium price is not configured (STRIPE_PRICE_ID missing)");
+      if (!priceId) throw stripeNotConfigured("Premium price is not configured (STRIPE_PRICE_ID missing)");
 
-      const vendor = req.user;
-      if (isPremiumUser(vendor)) {
-        throw new ApiError(400, "You already have an active Premium subscription");
+      if (isPremiumUser(req.user)) {
+        throw new ApiError(400, "Premium is already active on your account — there is nothing more to buy");
       }
 
       const clientUrl = getClientUrl();
-      const sessionParams = {
-        mode: "subscription",
+      const session = await stripe.checkout.sessions.create({
+        mode: "payment",
         line_items: [{ price: priceId, quantity: 1 }],
+        // Prefill the vendor's authenticated email on Stripe's page.
+        customer_email: req.user.email || undefined,
         client_reference_id: req.userId,
-        metadata: { vendorId: req.userId, plan: "premium" },
-        subscription_data: { metadata: { vendorId: req.userId, plan: "premium" } },
+        metadata: {
+          userId: req.userId,
+          email: req.user.email || "",
+          purpose: "premium_lifetime",
+        },
+        payment_intent_data: {
+          metadata: { userId: req.userId, purpose: "premium_lifetime" },
+        },
         success_url: `${clientUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: `${clientUrl}/payment/cancel`,
-      };
-      if (vendor.stripeCustomerId) {
-        sessionParams.customer = vendor.stripeCustomerId;
-      } else if (vendor.email) {
-        sessionParams.customer_email = vendor.email;
-      }
+      });
 
-      const session = await stripe.checkout.sessions.create(sessionParams);
       res.json({ success: true, url: session.url, sessionId: session.id });
     })
   );
 
-  // GET /api/stripe/subscription (vendor's own status, server truth)
-  router.get(
-    "/subscription",
+  // POST /api/stripe/verify-payment (authenticated vendor only)
+  // Independently verifies the Checkout Session with Stripe, then sets
+  // premium=true on the Better Auth user document. Idempotent per session.
+  router.post(
+    "/verify-payment",
     verifyToken,
     verifyRole("vendor"),
     asyncHandler(async (req, res) => {
-      res.json({ success: true, subscription: serializeUser(req.user, { includeStripeIds: true }) });
+      const stripe = getStripe();
+      if (!stripe) throw stripeNotConfigured("Stripe is not configured on the server (STRIPE_SECRET_KEY missing)");
+      const priceId = process.env.STRIPE_PRICE_ID;
+      if (!priceId) throw stripeNotConfigured("Premium price is not configured (STRIPE_PRICE_ID missing)");
+
+      const sessionId = String(req.body?.sessionId || req.body?.session_id || "").trim();
+      if (!sessionId) throw new ApiError(400, "A Checkout Session ID is required");
+
+      // Idempotent repeat: this exact session was already verified for
+      // this same user — return the existing record without duplicating.
+      const existing = await transactions().findOne({ stripeSessionId: sessionId });
+      if (existing) {
+        if (String(existing.userId) !== req.userId) {
+          throw new ApiError(403, "This payment session belongs to a different account");
+        }
+        return res.json({ success: true, alreadyPremium: true, premium: true, payment: existing });
+      }
+
+      // Already Premium via a *different* payment — never charge again.
+      if (isPremiumUser(req.user)) {
+        throw new ApiError(400, "Premium is already active on your account");
+      }
+
+      // Retrieve the real session (with line items) directly from Stripe.
+      let session;
+      try {
+        session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ["line_items"] });
+      } catch {
+        throw new ApiError(400, "Checkout session not found in Stripe");
+      }
+
+      const reject = (message) => { throw new ApiError(400, message); };
+
+      if (session.mode !== "payment") reject("Checkout session is not a payment session");
+      if (session.metadata?.purpose !== "premium_lifetime") reject("Checkout session was not created for Premium activation");
+      if (String(session.metadata?.userId || "") !== req.userId) {
+        reject("Checkout session does not belong to your account");
+      }
+      if (session.client_reference_id && String(session.client_reference_id) !== req.userId) {
+        reject("Checkout session reference does not match your account");
+      }
+      if (session.payment_status !== "paid") {
+        reject("Payment has not completed for this Checkout session");
+      }
+
+      // Verify the actual line items: expected Price ID, quantity exactly 1.
+      let lineItems = session.line_items?.data || [];
+      if (!lineItems.length) {
+        const listed = await stripe.checkout.sessions.listLineItems(sessionId);
+        lineItems = listed?.data || [];
+      }
+      const totalQuantity = lineItems.reduce((sum, li) => sum + (li.quantity || 0), 0);
+      const premiumLine = lineItems.find((li) => li.price?.id === priceId);
+      if (!premiumLine) reject("Checkout session does not contain the Premium product");
+      if (totalQuantity !== 1 || premiumLine.quantity !== 1) reject("Checkout session quantity must be exactly 1");
+      const expectedAmount = premiumLine.price?.unit_amount;
+      if (expectedAmount != null && session.amount_total != null && session.amount_total !== expectedAmount) {
+        reject("Checkout session amount does not match the Premium price");
+      }
+
+      const paymentIntentId =
+        typeof session.payment_intent === "string"
+          ? session.payment_intent
+          : session.payment_intent?.id || null;
+
+      const now = new Date();
+      const paymentRecord = {
+        userId: req.userId,
+        vendorId: req.userId,
+        userEmail: req.user.email || session.customer_details?.email || "",
+        email: req.user.email || session.customer_details?.email || "",
+        stripeSessionId: session.id,
+        stripePaymentIntentId: paymentIntentId,
+        priceId,
+        amount: session.amount_total != null ? session.amount_total / 100 : expectedAmount != null ? expectedAmount / 100 : null,
+        currency: session.currency || premiumLine.price?.currency || "usd",
+        plan: "premium_lifetime",
+        status: "paid",
+        verifiedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      try {
+        await transactions().insertOne(paymentRecord);
+      } catch (err) {
+        if (err.code === 11000) {
+          // Simultaneous duplicate verification won the race — idempotent.
+          const winner = await transactions().findOne({ stripeSessionId: sessionId });
+          if (winner && String(winner.userId) === req.userId) {
+            return res.json({ success: true, alreadyPremium: true, premium: true, payment: winner });
+          }
+          throw new ApiError(403, "This payment session belongs to a different account");
+        }
+        throw err;
+      }
+
+      // Update the actual Better Auth user document (same collection the
+      // auth adapter uses) — the database is the source of truth.
+      await db.collection("user").updateOne(
+        { _id: req.user._id },
+        { $set: { premium: true, premiumActivatedAt: now, updatedAt: now } }
+      );
+
+      const inserted = await transactions().findOne({ stripeSessionId: sessionId });
+      res.json({ success: true, premium: true, payment: inserted || paymentRecord });
     })
   );
 
-  // GET /api/stripe/transactions (vendor's own payment history)
+  // GET /api/stripe/premium-status (vendor's own status + payment history)
+  router.get(
+    "/premium-status",
+    verifyToken,
+    verifyRole("vendor"),
+    asyncHandler(async (req, res) => {
+      const payments = await transactions()
+        .find({ userId: req.userId })
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .toArray();
+      res.json({
+        success: true,
+        premium: isPremiumUser(req.user),
+        premiumActivatedAt: req.user.premiumActivatedAt || null,
+        payments,
+      });
+    })
+  );
+
+  // GET /api/stripe/transactions (vendor's own payment records)
   router.get(
     "/transactions",
     verifyToken,
     verifyRole("vendor"),
     asyncHandler(async (req, res) => {
-      const transactions = await db
-        .collection("transactions")
-        .find({ vendorId: req.userId })
+      const payments = await transactions()
+        .find({ userId: req.userId })
         .sort({ createdAt: -1 })
         .limit(100)
         .toArray();
-      res.json({ success: true, transactions });
+      res.json({ success: true, transactions: payments, payments });
     })
   );
 
-  // POST /api/stripe/webhook - mounted with express.raw() in index.js,
-  // BEFORE express.json(), so signature verification uses the raw body.
-  async function webhookHandler(req, res) {
-    const stripe = getStripe();
-    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
-    if (!stripe || !webhookSecret) {
-      return res.status(503).json({ error: "Stripe webhook is not configured" });
-    }
-    const signature = req.headers["stripe-signature"];
-    if (!signature) return res.status(400).json({ error: "Missing stripe-signature header" });
+  // Back-compatible alias returning the current user summary.
+  router.get(
+    "/subscription",
+    verifyToken,
+    verifyRole("vendor"),
+    asyncHandler(async (req, res) => {
+      res.json({ success: true, premium: isPremiumUser(req.user), user: serializeUser(req.user) });
+    })
+  );
 
-    let event;
-    try {
-      event = stripe.webhooks.constructEvent(req.body, signature, webhookSecret);
-    } catch (err) {
-      return res.status(400).json({ error: `Invalid signature: ${err.message}` });
-    }
-
-    // Idempotency: each Stripe event ID is processed once.
-    try {
-      await db.collection("stripeEvents").insertOne({
-        stripeEventId: event.id,
-        type: event.type,
-        processedAt: new Date(),
-      });
-    } catch (err) {
-      if (err.code === 11000) {
-        return res.json({ received: true, duplicate: true });
-      }
-      throw err;
-    }
-
-    try {
-      await handleEvent(stripe, event);
-    } catch (err) {
-      console.error(`[stripe] Failed handling ${event.type}:`, err.message);
-      // Remove the idempotency marker so Stripe's retry can reprocess.
-      await db.collection("stripeEvents").deleteOne({ stripeEventId: event.id }).catch(() => {});
-      return res.status(500).json({ error: "Webhook processing failed" });
-    }
-
-    res.json({ received: true });
-  }
-
-  async function handleEvent(stripe, event) {
-    const obj = event.data.object || {};
-    switch (event.type) {
-      case "checkout.session.completed": {
-        if (obj.mode !== "subscription" || !obj.subscription) return;
-        const vendorId =
-          obj.metadata?.vendorId || obj.client_reference_id || obj.subscription_data?.metadata?.vendorId;
-        const sub = await stripe.subscriptions.retrieve(obj.subscription);
-        const expectedPriceId = process.env.STRIPE_PRICE_ID;
-        const { priceId } = subscriptionPrice(sub);
-        if (expectedPriceId && priceId && priceId !== expectedPriceId) {
-          console.error(`[stripe] Checkout ${obj.id} price mismatch: ${priceId} != ${expectedPriceId}`);
-          return;
-        }
-        await syncSubscription(db, { userId: vendorId, customerId: obj.customer }, sub, {
-          stripeEventId: event.id,
-          stripeSessionId: obj.id,
-          amount: obj.amount_total != null ? obj.amount_total / 100 : null,
-          currency: obj.currency || "usd",
-          status: sub.status,
-        });
-        break;
-      }
-      case "customer.subscription.created":
-      case "customer.subscription.updated":
-      case "customer.subscription.deleted": {
-        await syncSubscription(
-          db,
-          { userId: obj.metadata?.vendorId, customerId: obj.customer },
-          obj,
-          { stripeEventId: event.id, status: obj.status }
-        );
-        break;
-      }
-      case "invoice.paid": {
-        const subId =
-          obj.subscription ||
-          obj.parent?.subscription_details?.subscription ||
-          obj.lines?.data?.[0]?.parent?.subscription_details?.subscription;
-        if (!subId) return;
-        const sub = await stripe.subscriptions.retrieve(subId);
-        await syncSubscription(db, { userId: sub.metadata?.vendorId, customerId: obj.customer || sub.customer }, sub, {
-          stripeEventId: event.id,
-          amount: obj.amount_paid != null ? obj.amount_paid / 100 : null,
-          currency: obj.currency || "usd",
-          status: "paid",
-        });
-        break;
-      }
-      case "invoice.payment_failed": {
-        const subId =
-          obj.subscription ||
-          obj.parent?.subscription_details?.subscription ||
-          obj.lines?.data?.[0]?.parent?.subscription_details?.subscription;
-        if (subId) {
-          const sub = await stripe.subscriptions.retrieve(subId);
-          await syncSubscription(db, { userId: sub.metadata?.vendorId, customerId: obj.customer || sub.customer }, sub, {
-            stripeEventId: event.id,
-            amount: obj.amount_due != null ? obj.amount_due / 100 : null,
-            currency: obj.currency || "usd",
-            status: "payment_failed",
-          });
-        } else if (obj.customer) {
-          const vendor = await db.collection("user").findOne({ stripeCustomerId: obj.customer });
-          if (vendor) {
-            await upsertTransaction(db, {
-              vendorId: vendor._id.toString(),
-              stripeCustomerId: obj.customer,
-              stripeSubscriptionId: null,
-              stripeSessionId: null,
-              stripeEventId: event.id,
-              priceId: process.env.STRIPE_PRICE_ID || null,
-              amount: obj.amount_due != null ? obj.amount_due / 100 : null,
-              currency: obj.currency || "usd",
-              plan: "premium",
-              status: "payment_failed",
-            });
-          }
-        }
-        break;
-      }
-      default:
-        break;
-    }
-  }
-
-  return { router, webhookHandler };
+  return { router };
 }
 
 module.exports = { createStripeRouter, getStripe };

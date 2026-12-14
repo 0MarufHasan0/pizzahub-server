@@ -46,9 +46,8 @@ async function start() {
   // Better Auth (mounted before express.json so it can read the raw stream)
   app.use("/api/auth", toNodeHandler(auth.handler));
 
-  // Stripe webhook: raw body, BEFORE express.json()
+  // Stripe: Checkout sessions + backend verify-payment only (no webhooks)
   const stripeModule = createStripeRouter(ctx);
-  app.post("/api/stripe/webhook", express.raw({ type: "application/json" }), stripeModule.webhookHandler);
 
   app.use(express.json({ limit: "1mb" }));
 
