@@ -1,9 +1,16 @@
 /**
  * Integration test: boots the API in-process against in-memory MongoDB,
- * exercises auth, JWT, roles, menu approval, free-plan limit, orders,
- * and unconfigured Stripe/ImgBB behaviour. Run: npm test
+ * exercises auth, JWT, roles, the Premium product gate, menu approval,
+ * quantity orders, and unconfigured-Stripe behaviour. Run: npm test
+ * (Intentionally isolated from the developer's real .env: in-memory DB
+ * and blank Stripe secret, regardless of local Atlas/test-key config.)
  */
 require("dotenv").config();
+// Blank AFTER dotenv loads (dotenv will not override already-set vars when
+// index.js loads it again), so the suite always uses in-memory MongoDB.
+process.env.MONGODB_URI = "";
+process.env.STRIPE_SECRET_KEY = "";
+process.env.STRIPE_PRICE_ID = "price_test_placeholder";
 
 const base = "http://localhost:5000";
 let passed = 0;
@@ -46,11 +53,12 @@ async function main() {
     const adminSignup = await api("POST", "/api/auth/sign-up/email", {
       body: { name: "T Admin", email: "tadmin@pizzahub.demo", password: "Admin123" },
     });
-    check("admin signup defaults to customer role", adminSignup.data?.user?.role === "customer", JSON.stringify(adminSignup.data?.user));
+    check("admin signup defaults to user role (not admin)", adminSignup.data?.user?.role === "user", JSON.stringify(adminSignup.data?.user));
+    check("new user premium defaults false", adminSignup.data?.user?.premium === false, JSON.stringify(adminSignup.data?.user));
     const sneaky = await api("POST", "/api/auth/sign-up/email", {
-      body: { name: "Sneaky", email: "sneaky@pizzahub.demo", password: "Customer123", role: "admin" },
+      body: { name: "Sneaky", email: "sneaky@pizzahub.demo", password: "Customer123", role: "admin", premium: true },
     });
-    check("public admin registration sanitized to customer", sneaky.data?.user?.role === "customer", JSON.stringify(sneaky.data?.user));
+    check("public admin/premium registration sanitized to user+not premium", sneaky.data?.user?.role === "user" && sneaky.data?.user?.premium === false, JSON.stringify(sneaky.data?.user));
     await db.collection("user").updateOne({ email: "tadmin@pizzahub.demo" }, { $set: { role: "admin" } });
     const adminLogin = await api("POST", "/api/auth/sign-in/email", {
       body: { email: "tadmin@pizzahub.demo", password: "Admin123" },
@@ -58,18 +66,18 @@ async function main() {
     const vendorSignup = await api("POST", "/api/auth/sign-up/email", {
       body: { name: "T Vendor", email: "tvendor@pizzahub.demo", password: "Vendor123", role: "vendor", businessName: "Test Kitchen" },
     });
-    check("vendor signup keeps vendor role", vendorSignup.data?.user?.role === "vendor");
+    check("vendor signup keeps vendor role", vendorSignup.data?.user?.role === "vendor" && vendorSignup.data?.user?.premium === false);
     const customerLogin = await api("POST", "/api/auth/sign-in/email", {
       body: { email: "sneaky@pizzahub.demo", password: "Customer123" },
     });
 
     const meBad = await api("GET", "/api/users/me", { token: "invalid.token.value" });
     check("invalid JWT -> 401", meBad.status === 401, `got ${meBad.status}`);
-    const vendorAsCustomer = await api("POST", "/api/menu-items", {
-      body: { itemName: "X Pizza", category: "Classic Pizzas", description: "x desc here", price: 100, location: "Dhaka", images: ["https://example.com/a.jpg"] },
+    const userCreate = await api("POST", "/api/menu-items", {
+      body: { itemName: "X Chotpoti", category: "Chotpoti", description: "x desc here", price: 50, location: "Dhaka", images: ["https://example.com/a.jpg"] },
       cookie: customerLogin.cookie,
     });
-    check("customer cannot create menu item -> 403", vendorAsCustomer.status === 403, `got ${vendorAsCustomer.status}`);
+    check("regular user cannot create products -> 403", userCreate.status === 403, `got ${userCreate.status}`);
 
     const tokenRes = await fetch(`${base}/api/auth/token`, { headers: { cookie: vendorSignup.cookie, origin: "http://localhost:3000" } });
     const tokenBody = await tokenRes.json().catch(() => ({}));
@@ -78,76 +86,105 @@ async function main() {
     check("JWT verified by middleware -> 200", meJwt.status === 200 && meJwt.data.user.role === "vendor", `got ${meJwt.status}`);
 
     const escalate = await api("PATCH", "/api/users/profile", {
-      body: { name: "Sneaky Renamed", role: "admin", subscriptionPlan: "premium" },
+      body: { name: "Sneaky Renamed", role: "admin", premium: true },
       cookie: customerLogin.cookie,
     });
-    check("profile patch cannot escalate role/premium", escalate.data?.user?.role === "customer" && escalate.data?.user?.subscriptionPlan === "free", JSON.stringify(escalate.data?.user));
+    check("profile patch cannot escalate role/premium", escalate.data?.user?.role === "user" && escalate.data?.user?.premium === false, JSON.stringify(escalate.data?.user));
 
-    console.log("== menu + approval + free limit ==");
-    const itemBodies = [500, 300, 400, 200].map((price, i) => ({
-      itemName: `Test Item ${i + 1}`, category: "Classic Pizzas", description: `Description number ${i + 1} here`,
-      price, location: "Dhaka", images: ["https://example.com/a.jpg"],
-    }));
+    console.log("== premium gate + menu + approval ==");
+    const gateBody = { itemName: "Gate Chotpoti", category: "Chotpoti", description: "should be blocked desc", price: 50, location: "Dhaka", images: ["https://example.com/a.jpg"] };
+    const gated = await api("POST", "/api/menu-items", { body: gateBody, cookie: vendorSignup.cookie });
+    check("non-Premium vendor cannot create product -> 403 PREMIUM_REQUIRED", gated.status === 403 && gated.data.code === "PREMIUM_REQUIRED", `got ${gated.status} ${JSON.stringify(gated.data)}`);
+
+    // Simulate a backend-verified payment result directly in DB (test setup only;
+    // real Premium activation happens exclusively in POST /api/stripe/verify-payment).
+    await db.collection("user").updateOne({ email: "tvendor@pizzahub.demo" }, { $set: { premium: true, premiumActivatedAt: new Date() } });
+
+    const itemBodies = [
+      { itemName: "Test Chotpoti 1", category: "Chotpoti", description: "Description number 1 here", price: 60, location: "Dhaka", images: ["https://example.com/a.jpg"] },
+      { itemName: "Test Fuska 2", category: "Fuska", description: "Description number 2 here", price: 40, location: "Dhaka", images: ["https://example.com/a.jpg"] },
+      { itemName: "Test Chotpoti 3", category: "Chotpoti", description: "Description number 3 here", price: 50, location: "Dhaka", images: ["https://example.com/a.jpg"] },
+      { itemName: "Test Fuska 4", category: "Fuska", description: "Description number 4 here", price: 30, location: "Dhaka", images: ["https://example.com/a.jpg"] },
+    ];
     const itemIds = [];
     for (const b of itemBodies) {
       const r = await api("POST", "/api/menu-items", { body: b, cookie: vendorSignup.cookie });
-      check(`create pending item ${b.itemName}`, r.status === 201 && r.data.item.status === "pending", `got ${r.status} ${JSON.stringify(r.data)}`);
+      check(`Premium vendor creates pending item ${b.itemName}`, r.status === 201 && r.data.item.status === "pending", `got ${r.status} ${JSON.stringify(r.data)}`);
       itemIds.push(r.data.item?.id);
     }
+    const badCat = await api("POST", "/api/menu-items", {
+      body: { ...gateBody, itemName: "Bad Cat Item", category: "Classic Pizzas" }, cookie: vendorSignup.cookie,
+    });
+    check("non-Chotpoti/Fuska category rejected -> 400", badCat.status === 400, `got ${badCat.status}`);
     const publicBefore = await api("GET", "/api/menu-items");
     check("pending items hidden from public list", publicBefore.data.items.length === 0, JSON.stringify(publicBefore.data.items?.length));
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       const r = await api("PATCH", `/api/admin/menu-items/${itemIds[i]}/approve`, { cookie: adminLogin.cookie });
-      check(`admin approves item ${i + 1}`, r.status === 200 && r.data.item.status === "approved", `got ${r.status}`);
+      check(`admin approves item ${i + 1} (no count limit for Premium)`, r.status === 200 && r.data.item.status === "approved", `got ${r.status}`);
     }
-    const approve4th = await api("PATCH", `/api/admin/menu-items/${itemIds[3]}/approve`, { cookie: adminLogin.cookie });
-    check("4th approval blocked by free limit (403 FREE_LIMIT_EXCEEDED)", approve4th.status === 403 && approve4th.data.code === "FREE_LIMIT_EXCEEDED", `got ${approve4th.status} ${JSON.stringify(approve4th.data)}`);
     const publicAfter = await api("GET", "/api/menu-items?sort=price-asc");
-    check("public list returns 3 approved sorted price-asc", publicAfter.data.items.length === 3 && publicAfter.data.items[0].price === 300, JSON.stringify(publicAfter.data.items?.map((i) => i.price)));
-    const searchRes = await api("GET", "/api/menu-items?search=Item%202");
-    check("search finds item by name", searchRes.data.items.length === 1 && searchRes.data.items[0].itemName === "Test Item 2");
-    const priceRes = await api("GET", "/api/menu-items?minPrice=450&maxPrice=600");
-    check("price range filter", priceRes.data.items.length === 1 && priceRes.data.items[0].price === 500, JSON.stringify(priceRes.data.items?.map((i) => i.price)));
+    check("public list returns 4 approved sorted price-asc", publicAfter.data.items.length === 4 && publicAfter.data.items[0].price === 30, JSON.stringify(publicAfter.data.items?.map((i) => i.price)));
+    const searchRes = await api("GET", "/api/menu-items?search=Fuska%202");
+    check("search finds item by name", searchRes.data.items.length === 1 && searchRes.data.items[0].itemName === "Test Fuska 2");
+    const catRes = await api("GET", "/api/menu-items?category=Fuska");
+    check("category filter Fuska -> 2", catRes.data.items.length === 2, `got ${catRes.data.items?.length}`);
+    const priceRes = await api("GET", "/api/menu-items?minPrice=45&maxPrice=55");
+    check("price range filter", priceRes.data.items.length === 1 && priceRes.data.items[0].price === 50, JSON.stringify(priceRes.data.items?.map((i) => i.price)));
 
-    console.log("== orders ==");
+    console.log("== orders (quantity + lifecycle) ==");
     const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
     const orderRes = await api("POST", "/api/orders", {
-      body: { itemId: itemIds[0], deliveryDate: tomorrow, deliveryAddress: "House 1, Dhaka", message: "hi", itemPrice: 1 },
+      body: { itemId: itemIds[0], quantity: 3, deliveryDate: tomorrow, deliveryAddress: "House 1, Dhaka", message: "hi", itemPrice: 1, totalAmount: 1 },
       cookie: customerLogin.cookie,
     });
-    check("customer order uses server price (not frontend 1)", orderRes.status === 201 && orderRes.data.order.itemPrice === 500 && orderRes.data.order.status === "pending", `got ${orderRes.status} ${JSON.stringify(orderRes.data)}`);
+    check("order uses server price x quantity (60x3=180, frontend tamper ignored)", orderRes.status === 201 && orderRes.data.order.itemPrice === 60 && orderRes.data.order.quantity === 3 && orderRes.data.order.totalAmount === 180 && orderRes.data.order.status === "pending", `got ${orderRes.status} ${JSON.stringify(orderRes.data)}`);
     const orderId = orderRes.data.order?.id;
     const dupRes = await api("POST", "/api/orders", {
-      body: { itemId: itemIds[0], deliveryDate: tomorrow, deliveryAddress: "House 1, Dhaka" },
+      body: { itemId: itemIds[0], quantity: 1, deliveryDate: tomorrow, deliveryAddress: "House 1, Dhaka" },
       cookie: customerLogin.cookie,
     });
     check("duplicate active order -> 409", dupRes.status === 409, `got ${dupRes.status}`);
-    const otherCustomerOrderView = await api("GET", `/api/orders/${orderId}`, { cookie: vendorSignup.cookie });
-    check("vendor can view own incoming order", otherCustomerOrderView.status === 200);
+    const badQty = await api("POST", "/api/orders", {
+      body: { itemId: itemIds[1], quantity: 0, deliveryDate: tomorrow, deliveryAddress: "House 1, Dhaka" },
+      cookie: customerLogin.cookie,
+    });
+    check("quantity 0 rejected -> 400", badQty.status === 400, `got ${badQty.status}`);
+    const vendorView = await api("GET", `/api/orders/${orderId}`, { cookie: vendorSignup.cookie });
+    check("vendor can view own incoming order", vendorView.status === 200);
     const acceptRes = await api("PATCH", `/api/orders/${orderId}/accept`, { cookie: vendorSignup.cookie });
     check("vendor accepts pending order", acceptRes.status === 200 && acceptRes.data.order.status === "accepted", `got ${acceptRes.status}`);
-    const cancelAccepted = await api("PATCH", `/api/orders/${orderId}/cancel`, { cookie: customerLogin.cookie });
-    check("customer cannot cancel accepted order -> 400", cancelAccepted.status === 400, `got ${cancelAccepted.status}`);
-    const acceptAgain = await api("PATCH", `/api/orders/${orderId}/accept`, { cookie: vendorSignup.cookie });
-    check("repeated accept -> 400", acceptAgain.status === 400, `got ${acceptAgain.status}`);
+    const cancelAcceptedByCustomer = await api("PATCH", `/api/orders/${orderId}/cancel`, { cookie: customerLogin.cookie });
+    check("customer cannot cancel accepted order -> 400", cancelAcceptedByCustomer.status === 400, `got ${cancelAcceptedByCustomer.status}`);
+    const completeRes = await api("PATCH", `/api/orders/${orderId}/complete`, { cookie: vendorSignup.cookie });
+    check("vendor completes accepted order", completeRes.status === 200 && completeRes.data.order.status === "completed", `got ${completeRes.status}`);
+    const cancelCompleted = await api("PATCH", `/api/orders/${orderId}/cancel`, { cookie: customerLogin.cookie });
+    check("completed order cannot be cancelled -> 400", cancelCompleted.status === 400, `got ${cancelCompleted.status}`);
 
-    console.log("== stripe/imgbb unconfigured ==");
+    const order2Res = await api("POST", "/api/orders", {
+      body: { itemId: itemIds[1], quantity: 2, deliveryDate: tomorrow, deliveryAddress: "House 2, Dhaka" },
+      cookie: customerLogin.cookie,
+    });
+    const order2Id = order2Res.data.order?.id;
+    const vendorCancel = await api("PATCH", `/api/orders/${order2Id}/cancel`, { cookie: vendorSignup.cookie });
+    check("vendor can cancel incoming pending order", vendorCancel.status === 200 && vendorCancel.data.order.status === "cancelled", `got ${vendorCancel.status}`);
+    const rejectGone = await api("PATCH", `/api/orders/${order2Id}/reject`, { cookie: vendorSignup.cookie });
+    check("no reject endpoint/status (404 or 400)", rejectGone.status === 404 || rejectGone.status === 400, `got ${rejectGone.status}`);
+
+    console.log("== stripe (unconfigured) + no webhook ==");
     const stripeRes = await api("POST", "/api/stripe/create-checkout-session", { cookie: vendorSignup.cookie });
-    check("Stripe checkout without keys -> 503 (no fake activation)", stripeRes.status === 503, `got ${stripeRes.status}`);
-    const form = new FormData();
-    form.append("image", new Blob(["fake"], { type: "image/png" }), "x.png");
-    const uploadRes = await fetch(`${base}/api/upload/image`, { method: "POST", headers: { cookie: vendorSignup.cookie }, body: form });
-    check("ImgBB upload without key -> 503", uploadRes.status === 503, `got ${uploadRes.status}`);
-    const webhookRes = await fetch(`${base}/api/stripe/webhook`, { method: "POST", headers: { "content-type": "application/json", "stripe-signature": "bad" }, body: "{}" });
-    check("webhook without config -> 503 (never trusted)", webhookRes.status === 503, `got ${webhookRes.status}`);
+    check("Stripe checkout without secret -> 503 (already-premium check happens after config check)", stripeRes.status === 503, `got ${stripeRes.status}`);
+    const verifyRes = await api("POST", "/api/stripe/verify-payment", { body: { sessionId: "cs_test_fake" }, cookie: vendorSignup.cookie });
+    check("verify-payment without secret -> 503 (never activates)", verifyRes.status === 503, `got ${verifyRes.status}`);
+    const webhookRes = await fetch(`${base}/api/stripe/webhook`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    check("webhook endpoint does not exist -> 404 (no-webhook architecture)", webhookRes.status === 404, `got ${webhookRes.status}`);
 
     console.log("== dashboards ==");
     const vDash = await api("GET", "/api/dashboard/vendor", { cookie: vendorSignup.cookie });
-    check("vendor dashboard stats", vDash.status === 200 && vDash.data.stats.totalMenuItems === 4 && vDash.data.stats.activeMenuItems === 3, JSON.stringify(vDash.data?.stats));
+    check("vendor dashboard stats", vDash.status === 200 && vDash.data.stats.totalMenuItems === 4 && vDash.data.stats.approvedMenuItems === 4 && vDash.data.stats.completedOrders === 1 && vDash.data.stats.cancelledOrders === 1, JSON.stringify(vDash.data?.stats));
     const aDash = await api("GET", "/api/dashboard/admin", { cookie: adminLogin.cookie });
-    check("admin dashboard stats", aDash.status === 200 && aDash.data.stats.pendingMenuItems === 1, JSON.stringify(aDash.data?.stats));
-    const cDash = await api("GET", "/api/dashboard/customer", { cookie: customerLogin.cookie });
-    check("customer dashboard stats", cDash.status === 200 && cDash.data.stats.accepted === 1, JSON.stringify(cDash.data?.stats));
+    check("admin dashboard stats", aDash.status === 200 && aDash.data.stats.pendingMenuItems === 0 && aDash.data.stats.premiumVendors === 1 && aDash.data.stats.completedOrders === 1, JSON.stringify(aDash.data?.stats));
+    const cDash = await api("GET", "/api/dashboard/user", { cookie: customerLogin.cookie });
+    check("user dashboard stats", cDash.status === 200 && cDash.data.stats.totalOrders === 2 && cDash.data.stats.completed === 1 && cDash.data.stats.cancelled === 1, JSON.stringify(cDash.data?.stats));
   } finally {
     await new Promise((r) => server.close(r)).catch(() => {});
     const { closeDb } = require("../config/db");

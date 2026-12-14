@@ -8,7 +8,6 @@
     "start": "node index.js",
     "dev": "node index.js",
     "seed": "node scripts/seed.js",
-    "stripe:listen": "stripe listen --events checkout.session.completed,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,invoice.paid,invoice.payment_failed --forward-to localhost:5000/api/stripe/webhook",
     "test": "node scripts/integration-test.js",
     "check": "node --check index.js && node --check routes/menuItems.js && node --check routes/orders.js && node --check routes/admin.js && node --check routes/stripe.js && node --check routes/users.js && node --check routes/vendors.js && node --check routes/dashboard.js && node --check routes/upload.js && node --check config/auth.js && node --check config/db.js && node --check middleware/auth.js"
   },
