@@ -67,6 +67,9 @@ async function main() {
       method,
       headers: {
         "content-type": "application/json",
+        // Better Auth requires an Origin header on auth POSTs (browsers send
+        // this automatically; server-to-server calls must set it explicitly).
+        origin: "http://localhost:3000",
         ...(cookie ? { cookie } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -95,6 +98,14 @@ async function main() {
   if (started?._promoteAdmin) {
     await started._promoteAdmin(DEMO.admin.email);
     console.log("[seed] promoted demo admin in database");
+    // Local-demo only: simulate the result of a verified Stripe webhook so
+    // the demo vendor can exceed the Free 3-item limit. Production Premium
+    // is activated exclusively by POST /api/stripe/webhook (routes/stripe.js).
+    await started.db.collection("user").updateOne(
+      { email: DEMO.vendor.email },
+      { $set: { subscriptionPlan: "premium", subscriptionStatus: "active", subscriptionExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) } }
+    );
+    console.log("[seed] demo vendor set to Premium (simulated webhook result, local demo only)");
   } else {
     console.warn("[seed] WARNING: could not promote admin (no DB handle) - approve items manually as admin");
   }
