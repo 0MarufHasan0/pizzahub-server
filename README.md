@@ -1,160 +1,126 @@
-# PizzaHub — Server (Assignment 9 · Category 009)
+# Chotpoti & Fuska Marketplace — Server
 
-Express API for the PizzaHub food marketplace: Better Auth (MongoDB adapter,
-email/password + Google, JWT plugin), role-based authorization, vendor/menu/
-order management, admin approvals, Stripe Premium subscriptions (Checkout +
-verified webhooks), and ImgBB image uploads. The Next.js client is a sibling
-repo (`pizzahub-client`); this server owns **all** business logic — there are
-no Next.js API routes.
+Express API for the marketplace: Better Auth (MongoDB adapter, email/password
++ Google, JWT plugin), role-based authorization (`user|vendor|admin`),
+premium-gated product management with admin approval, quantity orders with a
+full lifecycle, **one-time lifetime Premium via Stripe Checkout +
+backend verify-payment (no webhooks)**, and ImgBB uploads. The Next.js client
+is the sibling repo; **no Next.js API routes exist**.
 
 ## Stack
 
-Node.js · Express 5 · MongoDB (official driver) · Better Auth 1.7 · Stripe
-SDK · Multer · CORS · dotenv. All dependencies are installed **locally** in
-`pizzahub-server/node_modules` (no global installs).
+Node.js · Express 5 · MongoDB (official driver, single cached client shared
+with Better Auth) · Better Auth 1.7 · Stripe SDK · Multer · CORS · dotenv.
+All dependencies installed **locally** in `pizzahub-server/node_modules`.
 
 ## Architecture
 
 ```
-index.js            bootstrap: DB → Better Auth → routers
-                    (webhook raw-body route mounted BEFORE express.json())
-config/db.js        reusable MongoClient, indexes, dev in-memory fallback
-config/auth.js      Better Auth factory (roles, hooks, JWT + bearer plugins)
+index.js            bootstrap: DB (cached promise) → Better Auth → routers
+config/db.js        one reusable MongoClient, indexes, dev in-memory fallback
+config/auth.js      Better Auth factory (roles, premium boolean, hooks, JWT)
 middleware/auth.js  verifyToken (JWT via auth.api.verifyJWT, else session)
-                    + verifyRole("customer"|"vendor"|"admin")
 routes/             users, vendors, menuItems, orders, admin, dashboard,
-                    stripe, upload  (each endpoint: auth + role + ownership)
-services/subscription.js  Stripe→local plan mapping, idempotent transactions
-scripts/seed.js     demo data   ·   scripts/integration-test.js  (npm test)
+                    stripe (checkout + verify-payment only), upload
+scripts/            seed.js (demo data) · integration-test.js (npm test)
 ```
 
 ## Key flows
 
-### Advanced menu search (§28 docs)
+### Premium without webhooks
 
-`GET /api/menu-items` builds one MongoDB query from URL parameters:
-`search` → case-insensitive regex over itemName/description/category/location;
-`category` (must be one of the six assignment categories), `location` (regex),
-`minPrice`/`maxPrice` → `$gte`/`$lte` on price; `sort` → `createdAt:-1`
-(newest), `price:1` (price-asc) or `price:-1` (price-desc); `page`/`limit`
-(skips/limits, default 12, max 50) with `total`/`totalPages` in the response.
-Only `{status:"approved", isAvailable:true}` items are ever returned publicly.
-`?featured=true` additionally ranks Premium vendors first (aggregation lookup)
-for the homepage rail.
+`POST /api/stripe/create-checkout-session` (vendor only; identity/email from
+the authenticated session; `mode:"payment"`, one-time Price ID from
+`STRIPE_PRICE_ID`, quantity 1, `customer_email` prefilled, metadata +
+`client_reference_id` = user id; already-Premium vendors refused) →
+browser returns to `/payment/success?session_id=…` → frontend calls
+`POST /api/stripe/verify-payment` → backend retrieves the session from Stripe
+(expanded line items) and verifies: metadata user matches the caller, mode is
+payment, `payment_status==="paid"`, Price ID matches env, quantity exactly 1,
+amount matches. Only then: insert payment record (unique `stripeSessionId`,
+idempotent repeats return the existing record) and set `premium:true` +
+`premiumActivatedAt` on the Better Auth user document. **There is no webhook
+endpoint, listener, or webhook secret anywhere in this project.**
 
-### Filters
+> Price note: the exact ID in the original brief (`price_1UmEbC2OqoijypTXMLY5eWPq`)
+> was checked against the Stripe account and **does not exist** there. The
+> configured `STRIPE_PRICE_ID` is the verified active one-time price
+> (`price_1UmargBnGETUj8J81MvMI7A8`, $10 USD) from the supplied snippet.
+> Always verify a price’s `type` via the Stripe API before configuring it.
 
-Category is validated against the exact six categories; location matches
-case-insensitively; price range combines into a single `price` clause. All
-filters combine with search, sorting and pagination server-side — the client
-never filters an unbounded dataset locally.
+### Product creation gate & approval
 
-### JWT verification (§18)
+`POST /api/menu-items` requires `premium===true` on the trusted user record
+(403 `PREMIUM_REQUIRED` otherwise). Categories are exactly **Chotpoti** and
+**Fuska**. New products are `pending` (invisible publicly); admins approve or
+reject; editing public fields of an approved product returns it to pending.
+Public list returns only `approved && isAvailable`, with server-side
+search/category/location/price-range/sort/pagination.
 
-`verifyToken` reads `Authorization: Bearer <jwt>` when present and verifies it
-with Better Auth's JWT plugin (`auth.api.verifyJWT` — signature checked against
-the plugin JWKS, issuer/expiry enforced). Otherwise it falls back to the
-Better Auth session cookie (`auth.api.getSession`). Either way it then loads
-the trusted user document from MongoDB by id, returning **401** for missing/
-invalid/expired auth and **403** for blocked users or role failures. Frontend
-role/price/subscription values are never trusted; every query re-reads MongoDB.
+### Orders
 
-### Role-based authorization & ownership
+Create (role `user`, quantity 1–100, server-computed `totalAmount`, snapshot
+fields, duplicate active-order guard) → vendor accepts → vendor completes;
+customer cancels while pending, vendor cancels while pending/accepted.
+Statuses: `pending|accepted|cancelled|completed`, each transition appended
+to `statusHistory` for the timeline UI.
 
-`verifyRole(...)` guards each route group (vendor menu CRUD, customer orders,
-admin approvals…). Ownership is checked per document (item/order `vendorId`/
-`customerId` must equal the authenticated user id) before edit/delete/read —
-IDOR-safe. Profile updates use an allowlist, so `role`, `isBlocked` and all
-subscription/Stripe fields can never be changed by the user (also enforced by
-Better Auth `databaseHooks` on create/update: public sign-up can only produce
-`customer`/`vendor`; admins are promoted manually in MongoDB).
+### Auth, JWT, roles
 
-### Stripe Premium (webhook-only activation)
+`verifyToken` verifies Bearer JWTs with Better Auth’s JWT plugin
+(`auth.api.verifyJWT`) or falls back to the session cookie, then loads the
+trusted Mongo user: 401 unauthenticated, 403 blocked/wrong role. Sign-up
+hooks force role ∈ {user, vendor} and `premium:false`; profile updates are
+allowlisted. Admins are promoted manually in MongoDB (below).
 
-`POST /api/stripe/create-checkout-session` (vendor only, identity from the
-session, `mode:"subscription"`, configured recurring Price ID, vendor metadata)
-→ `POST /api/stripe/webhook` mounted **before** `express.json()` with
-`express.raw()`, signature verified with `STRIPE_WEBHOOK_SECRET`.
-Events handled: `checkout.session.completed`, `customer.subscription.created/
-updated/deleted`, `invoice.paid`, `invoice.payment_failed`. Each event ID is
-stored in `stripeEvents` (unique index) for idempotency; subscription state
-is re-read from Stripe and mapped to Free/Premium (past-due keeps benefits
-only until the paid-through date). Transactions are upserted by event id.
-Premium is **never** activated from the browser success page.
+### ImgBB
 
-### ImgBB uploads
-
-`POST /api/upload/image` (authenticated): Multer validates MIME
-(JPG/PNG/WebP/GIF) and size (≤5 MB), then uploads server-side to ImgBB with
-`IMGBB_API_KEY` (never exposed to the client) and returns the hosted URL used
-by menu-item and profile forms.
-
-### Free-plan limit
-
-"Active" = `approved && isAvailable` everywhere. Free vendors are blocked
-(HTTP 403 `FREE_LIMIT_EXCEEDED`) from creating/toggling/being approved beyond
-3 active items; the check runs on create, availability toggle, and admin
-approval, and Premium (from Stripe-synced fields) bypasses it.
+`POST /api/upload/image` (authenticated): MIME (JPG/PNG/WebP/GIF) and ≤5 MB
+validation, server-side upload with `IMGBB_API_KEY`, returns hosted URL.
+Used by signup/profile and product forms.
 
 ## API summary
 
-Auth (Better Auth): `/api/auth/*` (sign-up, sign-in, Google, session, `token` JWT)
-Users: `GET /api/users/me`, `PATCH /api/users/profile`, admin `GET /api/users`, `GET /api/users/:id`, `PATCH /api/users/:id/block|unblock`
-Vendors: `GET|POST|PATCH /api/vendors/profile`, `GET /api/vendors/my-menu-items`, admin `GET /api/vendors`, `GET /api/vendors/:id`
-Menu: public `GET /api/menu-items(+/:id)`, vendor `POST|PATCH|DELETE /api/menu-items`, `GET /api/menu-items/my`
-Admin: `GET /api/admin/menu-items(+/pending)`, `PATCH …/:id/approve|reject|status`, `DELETE …/:id`, `GET /api/admin/orders|transactions|vendors|customers|settings`
-Orders: `POST /api/orders`, `GET /api/orders/my-orders|vendor-orders|admin`, `GET /api/orders/:id`, `PATCH /api/orders/:id/cancel|accept|reject`
-Stripe: `POST /api/stripe/create-checkout-session`, `POST /api/stripe/webhook` (raw), `GET /api/stripe/subscription|transactions`
-Upload: `POST /api/upload/image` · Dashboards: `GET /api/dashboard/customer|vendor|admin` · `GET /api/health`
+Auth `/api/auth/*` · Users: `GET /api/users/me`, `PATCH /api/users/profile`,
+admin `GET /api/users`, `GET /api/users/:id`, `PATCH /api/users/:id/block|unblock` ·
+Vendors: `GET|POST|PATCH /api/vendors/profile`, `GET /api/vendors/my-menu-items`,
+admin `GET /api/vendors`, `GET /api/vendors/:id` · Products: public
+`GET /api/menu-items(+/:id)`, vendor `POST|PATCH|DELETE`, `GET /api/menu-items/my` ·
+Admin: menu approvals/status/delete, `GET /api/admin/orders|transactions|vendors|customers|settings` ·
+Orders: `POST /api/orders`, `GET /my-orders|vendor-orders|admin|:id`,
+`PATCH /:id/cancel|accept|complete` · Stripe:
+`POST /api/stripe/create-checkout-session`, `POST /api/stripe/verify-payment`,
+`GET /api/stripe/premium-status`, `GET /api/stripe/transactions` ·
+Upload `POST /api/upload/image` · Dashboards `GET /api/dashboard/user|vendor|admin`
+(alias `/customer`) · `GET /api/health`.
 
-Collections: Better Auth's (`user`, `session`, `account`, `verification`,
-`jwks`) + `menuItems`, `orders` (with `statusHistory` for the timeline),
-`transactions`, `stripeEvents`.
+Collections: Better Auth’s + `menuItems`, `orders`, `transactions`
+(unique `stripeSessionId`).
 
 ## Install & run locally
 
 ```bash
 # from pizzahub-server/
-npm install               # local install
-cp .env.example .env      # fill MONGODB_URI etc. (see below)
-npm run dev               # http://localhost:5000  (npm start in production)
-npm test                  # integration suite (in-memory MongoDB, 33 checks)
-npm run seed              # demo accounts + 8 approved items + 1 order (own in-process server)
+npm install
+cp .env.example .env       # MONGODB_URI (Atlas), BETTER_AUTH_SECRET, etc.
+npm run dev                # http://localhost:5000 (npm start in production)
+npm test                   # 41-check integration suite (in-memory Mongo)
+npm run seed               # demo data (own in-process server; ephemeral in memory mode)
 ```
 
-> Persistent seeding: with `MONGODB_URI` set and the dev server running, use
-> `SEED_BASE_URL=http://localhost:5000 npm run seed` (PowerShell:
-> `$env:SEED_BASE_URL="http://localhost:5000"; npm run seed`). In in-memory
-> dev mode the data lives only inside the running server process.
-
-Without `MONGODB_URI` (development only) the server falls back to an
-in-memory MongoDB — data is lost on restart. Production **requires**
-`MONGODB_URI` (MongoDB Atlas).
-
-## Local Stripe webhook testing (Stripe CLI)
-
-Stripe CLI is installed locally via winget (`winget install --id Stripe.StripeCli -e --source winget`, v1.56.1 verified; restart your shell after install so `stripe` is on PATH). Verified working flow (PowerShell, from `pizzahub-server/`):
-
-```powershell
-# 1) Point the CLI at your test-mode secret (same value as in server .env)
-$env:STRIPE_API_KEY = "<your sk_test_... value from server .env>"
-# 2) Forward the six subscription events we handle to the local API
-npm run stripe:listen
-#    ^ prints "Ready! Your webhook signing secret is whsec_..." (changes each run)
-# 3) Put that exact whsec_... into server .env as STRIPE_WEBHOOK_SECRET, restart the API
-# 4) Optional sanity check in a second shell:
-stripe trigger customer.subscription.created
-```
-
-Then sign up as a vendor, use **Upgrade to Premium**, and pay with test card `4242 4242 4242 4242` — Premium activates only when the forwarded webhook arrives. (Alternatively `stripe login` in a browser also works; the env-key flow above needs no browser.) Note: the configured `STRIPE_PRICE_ID` must be **recurring** — the currently configured price was verified via the Stripe API (active, monthly, $10 USD). A one-time `mode:'payment'` price (also $10) was supplied during setup, inspected, and deliberately **not** used for subscriptions.
+Persistent seeding against a running Atlas-backed API:
+`SEED_BASE_URL=http://localhost:5000 npm run seed` (PowerShell:
+`$env:SEED_BASE_URL="http://localhost:5000"; npm run seed`).
+Without `MONGODB_URI`, dev uses in-memory MongoDB (data lost on restart);
+production requires `MONGODB_URI`.
 
 ## Environment variables
 
-See `.env.example`: `PORT`, `NODE_ENV`, `MONGODB_URI`, `DB_NAME`,
-`BETTER_AUTH_SECRET` (generate: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`),
-`BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID/SECRET`, `STRIPE_SECRET_KEY`,
-`STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_ID` (**must be a recurring price —
-verify before use**), `IMGBB_API_KEY`, `CLIENT_URL`.
+See `.env.example`: `PORT, NODE_ENV, MONGODB_URI, DB_NAME, BETTER_AUTH_SECRET`
+(generate: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`),
+`BETTER_AUTH_URL, GOOGLE_CLIENT_ID/SECRET, STRIPE_SECRET_KEY, STRIPE_PRICE_ID`
+(**one-time** price), `IMGBB_API_KEY, CLIENT_URL`. There is deliberately no
+webhook secret variable.
 
 ## Admin account setup
 
@@ -169,33 +135,23 @@ db.getSiblingDB("pizzahub").getCollection("user").updateOne(
 
 ## Deployment
 
-Deploy this server on any Node host (Render/Railway/Fly/VM) with the env vars
-above, `NODE_ENV=production`, and `CLIENT_URL` set to the Vercel frontend
-origin(s). Point a Stripe webhook at `https://<api-domain>/api/stripe/webhook`
-subscribing to the six events above, and Google OAuth redirect
-`<api-domain>/api/auth/callback/google`.
+Frontend → Vercel (`NEXT_PUBLIC_API_URL` = API origin). Backend → any Node
+host with `MONGODB_URI`, `BETTER_AUTH_SECRET/URL`, Google/Stripe/ImgBB env,
+`CLIENT_URL` = frontend origin(s). Google redirect:
+`<api-domain>/api/auth/callback/google`. **No Stripe webhook endpoint needs
+to be configured** — confirmation is pull-based via verify-payment.
 
-## Remaining manual configuration (not done in this environment)
+## Remaining manual setup
 
-These require account credentials that only the project owner can provide, so
-the code is complete but they are **not live-verified**:
-
-1. MongoDB Atlas: `MONGODB_URI` is configured locally and **verified**
-   (successful Atlas ping, `pizzahub` database with all collections, vendor
-   sign-up persisted). Set the same URI in the production host env. Rotate
-   the Atlas password — it was shared in chat during setup.
-2. Stripe: test-mode secret/publishable keys and the verified **recurring**
-   `STRIPE_PRICE_ID` (active, monthly, $10 USD) are configured locally.
-   Still needed: a live `STRIPE_WEBHOOK_SECRET` (`whsec_…`) per environment —
-   locally via `npm run stripe:listen` (see above; secret changes each run),
-   in production via a dashboard webhook endpoint for the deployed API URL —
-   and one paid test-card checkout observing live delivery end-to-end.
-3. ImgBB: key configured locally and **verified** (test upload through
-   `POST /api/upload/image` returned an `i.ibb.co` URL). Rotate the key if
-   desired — it was shared in chat during setup.
-4. Google OAuth: client ID/secret configured locally and the generated
-   Google URL verified to carry the configured client_id. **Still yours to
-   do:** register redirect URI `http://localhost:5000/api/auth/callback/google`
-   and JS origin `http://localhost:3000` in Google Cloud Console (plus
-   production equivalents), then test the browser consent flow.
-5. GitHub remotes/push and Vercel/backend deployment + production webhooks.
+- Configured + verified locally: Atlas connection (ping/collections/sign-up),
+  ImgBB upload through the API (201), Google `client_id` in the generated
+  OAuth URL, Stripe test-mode Checkout creation (mode payment, email
+  prefilled, correct one-time price) and verify-payment logic (fake-boundary
+  suite 11/11; real unpaid session correctly rejected 6/6).
+- Still yours: (1) one **paid browser checkout** with test card
+  `4242 4242 4242 4242` to observe live activation end-to-end; (2) register
+  Google redirect URI `http://localhost:5000/api/auth/callback/google` + JS
+  origin `http://localhost:3000` in Google Cloud Console (plus production
+  equivalents) and test consent; (3) GitHub remotes/push + deployment;
+  (4) rotate secrets shared in chat (Atlas password, ImgBB key, Stripe test
+  secret) and use fresh production values in hosting env vars.
