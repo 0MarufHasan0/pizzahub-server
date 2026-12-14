@@ -1,0 +1,26 @@
+{
+  "name": "pizzahub-server",
+  "version": "1.0.0",
+  "description": "PizzaHub Express API server (Assignment 9 - Category 009)",
+  "type": "commonjs",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node index.js",
+    "seed": "node scripts/seed.js",
+    "check": "node --check index.js && node --check routes/menuItems.js && node --check routes/orders.js && node --check routes/admin.js && node --check routes/stripe.js && node --check routes/users.js && node --check routes/vendors.js && node --check routes/dashboard.js && node --check routes/upload.js && node --check config/auth.js && node --check config/db.js && node --check middleware/auth.js"
+  },
+  "dependencies": {
+    "better-auth": "^1.7.30",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "jose": "^6.3.1",
+    "mongodb": "^7.10.0",
+    "multer": "^2.5.0",
+    "stripe": "^23.3.0"
+  },
+  "devDependencies": {
+    "mongodb-memory-server": "^12.0.0"
+  }
+}
