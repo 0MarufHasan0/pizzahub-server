@@ -81,7 +81,9 @@ Dashboards: `GET /api/dashboard/customer|vendor|admin` (real aggregations).
 ## Stripe subscription flow
 
 Vendor requests checkout → Express creates a subscription Checkout Session
-price from `STRIPE_PRICE_ID` (must be recurring; not yet provided/verified) →
+price from `STRIPE_PRICE_ID` (verified recurring monthly price in test mode;
+a real `STRIPE_WEBHOOK_SECRET` from the dashboard/`stripe listen` is still
+needed for live webhook delivery) →
 Stripe redirects to `/payment/success` or `/payment/cancel` → Stripe calls
 `POST /api/stripe/webhook` (signature verified against raw body) → event IDs
 deduped in `stripeEvents` → subscription re-read from Stripe, verified
@@ -121,5 +123,10 @@ role 403, approval + free-limit, search/sort/price filters, order price trust,
 duplicate 409, accept/cancel rules, unconfigured Stripe/ImgBB 503, dashboards).
 Client `npm run lint` (0 errors) and `npm run build` (29 routes) succeed, and a
 production-client smoke test passes homepage/browse/auth/detail rendering.
-Live Stripe/ImgBB/Google/Atlas flows require the owner's credentials listed
-in the server README ("Remaining manual configuration").
+Stripe (test mode): Price ID verified active/recurring via the Stripe API,
+real Checkout Session creation verified through the Express endpoint, and
+the webhook handler verified with correctly-signed simulated events
+(activation, dedupe, tamper rejection, deletion→Free). Still requiring the
+owner: real webhook secret (`whsec_…`) for live delivery, ImgBB key, Google
+OAuth browser flow (redirect URI registration), and Atlas `MONGODB_URI` —
+see server README ("Remaining manual configuration").

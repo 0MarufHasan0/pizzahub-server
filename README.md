@@ -166,8 +166,16 @@ the code is complete but they are **not live-verified**:
 1. MongoDB Atlas `MONGODB_URI` (only a username/password were provided during
    development; no cluster host was given) — without it, local dev uses the
    in-memory fallback.
-2. Stripe secret/webhook keys + a verified **recurring** `STRIPE_PRICE_ID`
-   (the previously suggested price ID must be checked in the Stripe dashboard;
-   one-time prices cannot be used for subscriptions).
-3. ImgBB API key. 4. Google OAuth client ID/secret.
+2. Stripe: test-mode secret key + publishable key and a **verified recurring**
+   `STRIPE_PRICE_ID` (active, monthly, $10 USD, product “pizzahub”) are now
+   configured locally; Checkout Session creation and the signed-webhook
+   handler (activation/dedupe/tamper-rejection/deletion→Free) are verified.
+   Still needed: the real `STRIPE_WEBHOOK_SECRET` (`whsec_…`) — create a
+   webhook endpoint in the Stripe dashboard for the deployed API URL, or run
+   `stripe listen --forward-to localhost:5000/api/stripe/webhook` locally —
+   and a paid test-card checkout to observe live delivery end-to-end.
+3. ImgBB API key.
+4. Google OAuth client ID/secret are configured locally; still register the
+   redirect URI `http://localhost:5000/api/auth/callback/google` (and the
+   production equivalent) in Google Cloud Console and test the browser flow.
 5. GitHub remotes/push and Vercel/backend deployment + production webhooks.
