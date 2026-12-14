@@ -131,6 +131,23 @@ Without `MONGODB_URI` (development only) the server falls back to an
 in-memory MongoDB — data is lost on restart. Production **requires**
 `MONGODB_URI` (MongoDB Atlas).
 
+## Local Stripe webhook testing (Stripe CLI)
+
+Stripe CLI is installed locally via winget (`winget install --id Stripe.StripeCli -e --source winget`, v1.56.1 verified; restart your shell after install so `stripe` is on PATH). Verified working flow (PowerShell, from `pizzahub-server/`):
+
+```powershell
+# 1) Point the CLI at your test-mode secret (same value as in server .env)
+$env:STRIPE_API_KEY = "<your sk_test_... value from server .env>"
+# 2) Forward the six subscription events we handle to the local API
+npm run stripe:listen
+#    ^ prints "Ready! Your webhook signing secret is whsec_..." (changes each run)
+# 3) Put that exact whsec_... into server .env as STRIPE_WEBHOOK_SECRET, restart the API
+# 4) Optional sanity check in a second shell:
+stripe trigger customer.subscription.created
+```
+
+Then sign up as a vendor, use **Upgrade to Premium**, and pay with test card `4242 4242 4242 4242` — Premium activates only when the forwarded webhook arrives. (Alternatively `stripe login` in a browser also works; the env-key flow above needs no browser.) Note: the configured `STRIPE_PRICE_ID` must be **recurring** — the currently configured price was verified via the Stripe API (active, monthly, $10 USD). A one-time `mode:'payment'` price (also $10) was supplied during setup, inspected, and deliberately **not** used for subscriptions.
+
 ## Environment variables
 
 See `.env.example`: `PORT`, `NODE_ENV`, `MONGODB_URI`, `DB_NAME`,
@@ -163,19 +180,22 @@ subscribing to the six events above, and Google OAuth redirect
 These require account credentials that only the project owner can provide, so
 the code is complete but they are **not live-verified**:
 
-1. MongoDB Atlas `MONGODB_URI` (only a username/password were provided during
-   development; no cluster host was given) — without it, local dev uses the
-   in-memory fallback.
-2. Stripe: test-mode secret key + publishable key and a **verified recurring**
-   `STRIPE_PRICE_ID` (active, monthly, $10 USD, product “pizzahub”) are now
-   configured locally; Checkout Session creation and the signed-webhook
-   handler (activation/dedupe/tamper-rejection/deletion→Free) are verified.
-   Still needed: the real `STRIPE_WEBHOOK_SECRET` (`whsec_…`) — create a
-   webhook endpoint in the Stripe dashboard for the deployed API URL, or run
-   `stripe listen --forward-to localhost:5000/api/stripe/webhook` locally —
-   and a paid test-card checkout to observe live delivery end-to-end.
-3. ImgBB API key.
-4. Google OAuth client ID/secret are configured locally; still register the
-   redirect URI `http://localhost:5000/api/auth/callback/google` (and the
-   production equivalent) in Google Cloud Console and test the browser flow.
+1. MongoDB Atlas: `MONGODB_URI` is configured locally and **verified**
+   (successful Atlas ping, `pizzahub` database with all collections, vendor
+   sign-up persisted). Set the same URI in the production host env. Rotate
+   the Atlas password — it was shared in chat during setup.
+2. Stripe: test-mode secret/publishable keys and the verified **recurring**
+   `STRIPE_PRICE_ID` (active, monthly, $10 USD) are configured locally.
+   Still needed: a live `STRIPE_WEBHOOK_SECRET` (`whsec_…`) per environment —
+   locally via `npm run stripe:listen` (see above; secret changes each run),
+   in production via a dashboard webhook endpoint for the deployed API URL —
+   and one paid test-card checkout observing live delivery end-to-end.
+3. ImgBB: key configured locally and **verified** (test upload through
+   `POST /api/upload/image` returned an `i.ibb.co` URL). Rotate the key if
+   desired — it was shared in chat during setup.
+4. Google OAuth: client ID/secret configured locally and the generated
+   Google URL verified to carry the configured client_id. **Still yours to
+   do:** register redirect URI `http://localhost:5000/api/auth/callback/google`
+   and JS origin `http://localhost:3000` in Google Cloud Console (plus
+   production equivalents), then test the browser consent flow.
 5. GitHub remotes/push and Vercel/backend deployment + production webhooks.

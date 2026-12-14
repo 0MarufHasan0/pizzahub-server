@@ -81,9 +81,12 @@ Dashboards: `GET /api/dashboard/customer|vendor|admin` (real aggregations).
 ## Stripe subscription flow
 
 Vendor requests checkout → Express creates a subscription Checkout Session
-price from `STRIPE_PRICE_ID` (verified recurring monthly price in test mode;
-a real `STRIPE_WEBHOOK_SECRET` from the dashboard/`stripe listen` is still
-needed for live webhook delivery) →
+price from `STRIPE_PRICE_ID` (verified recurring monthly $10 price in test
+mode; a one-time payment-mode price supplied during setup was inspected and
+deliberately not used) → local webhook delivery via Stripe CLI is verified
+(`npm run stripe:listen`, explicit six events, `STRIPE_API_KEY` env flow;
+the printed `whsec_…` changes per session and must be set as
+`STRIPE_WEBHOOK_SECRET`, then the API restarted) →
 Stripe redirects to `/payment/success` or `/payment/cancel` → Stripe calls
 `POST /api/stripe/webhook` (signature verified against raw body) → event IDs
 deduped in `stripeEvents` → subscription re-read from Stripe, verified
@@ -114,7 +117,11 @@ Backend → any Node host with `MONGODB_URI` (Atlas), `BETTER_AUTH_SECRET/URL`,
 Google/Stripe/ImgBB env vars, `CLIENT_URL` = frontend origin(s). Stripe
 production webhook → `https://<api>/api/stripe/webhook` (six subscription
 events). Google redirect → `https://<api>/api/auth/callback/google`.
-Local dev without `MONGODB_URI` uses in-memory MongoDB (data lost on restart).
+Local dev without `MONGODB_URI` uses in-memory MongoDB (data lost on restart);
+with Atlas configured, seed a running server via
+`SEED_BASE_URL=http://localhost:5000 npm run seed`. Local Stripe webhooks:
+Stripe CLI (winget `Stripe.StripeCli`) + `npm run stripe:listen` in
+`pizzahub-server` with `STRIPE_API_KEY` set in the shell (see server README).
 
 ## Verification performed
 
@@ -126,7 +133,14 @@ production-client smoke test passes homepage/browse/auth/detail rendering.
 Stripe (test mode): Price ID verified active/recurring via the Stripe API,
 real Checkout Session creation verified through the Express endpoint, and
 the webhook handler verified with correctly-signed simulated events
-(activation, dedupe, tamper rejection, deletion→Free). Still requiring the
-owner: real webhook secret (`whsec_…`) for live delivery, ImgBB key, Google
-OAuth browser flow (redirect URI registration), and Atlas `MONGODB_URI` —
-see server README ("Remaining manual configuration").
+(activation, dedupe, tamper rejection, deletion→Free) including a signed
+event using the secret issued by a real local `stripe listen` session;
+`stripe trigger` forwarding to the local API also verified. MongoDB Atlas:
+connected and verified (ping, collections, persisted sign-up; test user
+cleaned up). ImgBB: verified end-to-end through `POST /api/upload/image`
+(201, `i.ibb.co` URL). Google: generated accounts.google.com URL verified
+to carry the configured client_id (callback
+`http://localhost:5000/api/auth/callback/google`). Still requiring the
+owner: per-environment `whsec_…` + one paid test-card checkout, Google
+Console redirect registration + browser flow, GitHub remotes/push, and
+production deployment — see server README ("Remaining manual configuration").
