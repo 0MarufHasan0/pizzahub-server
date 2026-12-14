@@ -3,7 +3,7 @@ const { asyncHandler, serializeUser, CATEGORIES } = require("../utils/helpers");
 const { enrichOrders } = require("./orders");
 
 function createDashboardRouter(ctx) {
-  const { db, verifyToken, verifyRole } = ctx;
+  const { db, verifyToken, verifyRole, verifyAdmin } = ctx;
   const router = express.Router();
   const users = () => db.collection("user");
   const items = () => db.collection("menuItems");
@@ -79,7 +79,7 @@ function createDashboardRouter(ctx) {
   }));
 
   // GET /api/dashboard/admin - totals + chart series from real data
-  router.get("/admin", verifyToken, verifyRole("admin"), asyncHandler(async (req, res) => {
+  router.get("/admin", verifyAdmin, asyncHandler(async (req, res) => {
     const since = new Date(Date.now() - 13 * 24 * 60 * 60 * 1000);
     const [
       totalUsers,

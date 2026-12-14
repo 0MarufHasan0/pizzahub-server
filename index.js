@@ -18,8 +18,8 @@ const { createStripeRouter } = require("./routes/stripe");
 async function start() {
   const { client, db } = await initDb();
   const auth = createAuth(db, client);
-  const { verifyToken, verifyRole } = createAuthMiddleware(auth, db);
-  const ctx = { db, auth, verifyToken, verifyRole };
+  const { verifyToken, verifyRole, verifyAdmin } = createAuthMiddleware(auth, db);
+  const ctx = { db, auth, verifyToken, verifyRole, verifyAdmin };
 
   const app = express();
   const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:3000")

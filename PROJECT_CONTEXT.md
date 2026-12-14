@@ -63,7 +63,11 @@ User/Vendor; `databaseHooks` sanitize role to user/vendor and force
 promoted manually in MongoDB (collection `user`, `$set:{role:"admin"}`).
 Express `verifyToken` verifies Bearer JWTs via `auth.api.verifyJWT` (else
 session cookie), loads the trusted user from MongoDB: 401 unauthenticated,
-403 blocked/wrong role. Role/ownership re-checked on every endpoint.
+403 blocked/wrong role. The admin router additionally uses a dedicated
+`verifyAdmin` middleware (same verification + live `role==="admin"` check
+against the DB record, so demotions apply immediately). Google sign-up maps
+new profiles to `role:"user"` via `mapProfileToUser` (re-sanitized by the
+create hook regardless). Role/ownership re-checked on every endpoint.
 
 ## API endpoints (all on Express)
 

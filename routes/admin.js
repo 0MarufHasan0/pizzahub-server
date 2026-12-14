@@ -16,9 +16,9 @@ const { enrichOrders, ORDER_STATUSES } = require("./orders");
 const ITEM_STATUSES = ["pending", "approved", "rejected", "inactive"];
 
 function createAdminRouter(ctx) {
-  const { db, verifyToken, verifyRole } = ctx;
+  const { db, verifyAdmin } = ctx;
   const router = express.Router();
-  const guard = [verifyToken, verifyRole("admin")];
+  const guard = [verifyAdmin];
   const items = () => db.collection("menuItems");
 
   // GET /api/admin/menu-items - all items with search/filter

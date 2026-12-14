@@ -50,7 +50,23 @@ function createAuthMiddleware(auth, db) {
     };
   }
 
-  return { verifyToken, verifyRole };
+  // Admin-only guard (single middleware): verifies the Better Auth JWT /
+  // session exactly like verifyToken, then loads the LIVE user record from
+  // MongoDB and requires role === "admin". Checking the DB record (rather
+  // than trusting a role claim embedded in the token at issuance time)
+  // means demoted/blocked admins lose access immediately, and invalid or
+  // expired tokens correctly yield 401 (never 500).
+  function verifyAdmin(req, res, next) {
+    verifyToken(req, res, (err) => {
+      if (err) return next(err);
+      if (req.user.role !== "admin") {
+        return next(new ApiError(403, "Admin access required"));
+      }
+      next();
+    });
+  }
+
+  return { verifyToken, verifyRole, verifyAdmin };
 }
 
 module.exports = { createAuthMiddleware };

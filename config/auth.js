@@ -26,6 +26,9 @@ function createAuth(db, client) {
     socialProviders.google = {
       clientId: process.env.GOOGLE_CLIENT_ID,
       clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+      // New Google users start as regular "user" (never vendor/admin).
+      // The create databaseHook re-sanitizes this server-side regardless.
+      mapProfileToUser: () => ({ role: "user" }),
     };
   }
 

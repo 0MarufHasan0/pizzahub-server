@@ -11,8 +11,10 @@ require("dotenv").config();
 process.env.MONGODB_URI = "";
 process.env.STRIPE_SECRET_KEY = "";
 process.env.STRIPE_PRICE_ID = "price_test_placeholder";
+// Isolated port so the suite never collides with a running dev server.
+process.env.PORT = "5055";
 
-const base = "http://localhost:5000";
+const base = `http://localhost:${process.env.PORT}`;
 let passed = 0;
 let failed = 0;
 function check(name, cond, extra = "") {
@@ -177,6 +179,14 @@ async function main() {
     check("verify-payment without secret -> 503 (never activates)", verifyRes.status === 503, `got ${verifyRes.status}`);
     const webhookRes = await fetch(`${base}/api/stripe/webhook`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
     check("webhook endpoint does not exist -> 404 (no-webhook architecture)", webhookRes.status === 404, `got ${webhookRes.status}`);
+
+    console.log("== verifyAdmin guard ==");
+    const vendorAsAdmin = await api("GET", "/api/admin/menu-items", { cookie: vendorSignup.cookie });
+    check("verifyAdmin blocks non-admin vendor -> 403", vendorAsAdmin.status === 403, `got ${vendorAsAdmin.status}`);
+    const anonAdmin = await api("GET", "/api/admin/menu-items");
+    check("verifyAdmin blocks unauthenticated -> 401", anonAdmin.status === 401, `got ${anonAdmin.status}`);
+    const badTokenAdmin = await api("GET", "/api/admin/menu-items", { token: "invalid.token.value" });
+    check("verifyAdmin invalid token -> 401 (not 500)", badTokenAdmin.status === 401, `got ${badTokenAdmin.status}`);
 
     console.log("== dashboards ==");
     const vDash = await api("GET", "/api/dashboard/vendor", { cookie: vendorSignup.cookie });
