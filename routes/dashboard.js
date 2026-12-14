@@ -9,23 +9,26 @@ function createDashboardRouter(ctx) {
   const items = () => db.collection("menuItems");
   const ordersCol = () => db.collection("orders");
 
-  // GET /api/dashboard/customer
-  router.get("/customer", verifyToken, verifyRole("customer"), asyncHandler(async (req, res) => {
+  async function userDashboard(req, res) {
     const match = { customerId: req.userId };
-    const [total, pending, accepted, rejected, cancelled, recent] = await Promise.all([
+    const [total, pending, accepted, cancelled, completed, recent] = await Promise.all([
       ordersCol().countDocuments(match),
       ordersCol().countDocuments({ ...match, status: "pending" }),
       ordersCol().countDocuments({ ...match, status: "accepted" }),
-      ordersCol().countDocuments({ ...match, status: "rejected" }),
       ordersCol().countDocuments({ ...match, status: "cancelled" }),
+      ordersCol().countDocuments({ ...match, status: "completed" }),
       ordersCol().find(match).sort({ createdAt: -1 }).limit(5).toArray(),
     ]);
     res.json({
       success: true,
-      stats: { totalOrders: total, pending, accepted, rejected, cancelled },
+      stats: { totalOrders: total, pending, accepted, cancelled, completed },
       recentOrders: await enrichOrders(db, recent),
     });
-  }));
+  }
+
+  // GET /api/dashboard/user (canonical) + /api/dashboard/customer (alias)
+  router.get("/user", verifyToken, verifyRole("user"), asyncHandler(userDashboard));
+  router.get("/customer", verifyToken, verifyRole("user"), asyncHandler(userDashboard));
 
   // GET /api/dashboard/vendor
   router.get("/vendor", verifyToken, verifyRole("vendor"), asyncHandler(async (req, res) => {
@@ -37,8 +40,11 @@ function createDashboardRouter(ctx) {
       pendingMenuItems,
       approvedMenuItems,
       rejectedMenuItems,
+      totalOrders,
       pendingOrders,
       acceptedOrders,
+      cancelledOrders,
+      completedOrders,
       recentOrders,
     ] = await Promise.all([
       items().countDocuments(menuMatch),
@@ -46,8 +52,11 @@ function createDashboardRouter(ctx) {
       items().countDocuments({ ...menuMatch, status: "pending" }),
       items().countDocuments({ ...menuMatch, status: "approved" }),
       items().countDocuments({ ...menuMatch, status: "rejected" }),
+      ordersCol().countDocuments(orderMatch),
       ordersCol().countDocuments({ ...orderMatch, status: "pending" }),
       ordersCol().countDocuments({ ...orderMatch, status: "accepted" }),
+      ordersCol().countDocuments({ ...orderMatch, status: "cancelled" }),
+      ordersCol().countDocuments({ ...orderMatch, status: "completed" }),
       ordersCol().find(orderMatch).sort({ createdAt: -1 }).limit(5).toArray(),
     ]);
     res.json({
@@ -58,8 +67,11 @@ function createDashboardRouter(ctx) {
         pendingMenuItems,
         approvedMenuItems,
         rejectedMenuItems,
+        totalOrders,
         pendingOrders,
         acceptedOrders,
+        cancelledOrders,
+        completedOrders,
         subscription: serializeUser(req.user),
       },
       recentOrders: await enrichOrders(db, recentOrders),
@@ -80,7 +92,8 @@ function createDashboardRouter(ctx) {
       totalOrders,
       pendingOrders,
       acceptedOrders,
-      rejectedOrders,
+      completedOrders,
+      cancelledOrders,
       totalTransactions,
       menuByCategory,
       ordersLast14Days,
@@ -88,15 +101,16 @@ function createDashboardRouter(ctx) {
     ] = await Promise.all([
       users().countDocuments({}),
       users().countDocuments({ role: "vendor" }),
-      users().countDocuments({ role: "customer" }),
-      users().countDocuments({ role: "vendor", subscriptionPlan: "premium" }),
+      users().countDocuments({ role: "user" }),
+      users().countDocuments({ role: "vendor", premium: true }),
       items().countDocuments({}),
       items().countDocuments({ status: "pending" }),
       items().countDocuments({ status: "approved" }),
       ordersCol().countDocuments({}),
       ordersCol().countDocuments({ status: "pending" }),
       ordersCol().countDocuments({ status: "accepted" }),
-      ordersCol().countDocuments({ status: "rejected" }),
+      ordersCol().countDocuments({ status: "completed" }),
+      ordersCol().countDocuments({ status: "cancelled" }),
       db.collection("transactions").countDocuments({}),
       items().aggregate([{ $group: { _id: "$category", count: { $sum: 1 } } }]).toArray(),
       ordersCol()
@@ -114,7 +128,7 @@ function createDashboardRouter(ctx) {
       db
         .collection("transactions")
         .aggregate([
-          { $match: { status: { $in: ["paid", "active", "trialing", "complete", "succeeded"] } } },
+          { $match: { status: "paid" } },
           { $group: { _id: null, total: { $sum: "$amount" } } },
         ])
         .toArray(),
@@ -141,7 +155,8 @@ function createDashboardRouter(ctx) {
         totalOrders,
         pendingOrders,
         acceptedOrders,
-        rejectedOrders,
+        completedOrders,
+        cancelledOrders,
         totalTransactions,
         premiumRevenue: revenueAgg[0]?.total || 0,
       },

@@ -22,9 +22,8 @@ function createVendorsRouter(ctx, menuHandlers) {
       location: user.location || "",
       phone: user.phone || "",
       image: user.image || null,
-      subscriptionPlan: user.subscriptionPlan || "free",
-      subscriptionStatus: user.subscriptionStatus || "none",
-      premium: serializeUser(user).premium,
+      premium: Boolean(user.premium),
+      premiumActivatedAt: user.premiumActivatedAt || null,
     };
   }
 

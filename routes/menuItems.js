@@ -8,10 +8,8 @@ const {
   pagination,
   escapeRegex,
   CATEGORIES,
-  assertCanActivate,
-  countActiveItems,
   isPremiumUser,
-  serializeUser,
+  requirePremiumVendor,
 } = require("../utils/helpers");
 
 const PUBLIC_ITEM_FILTER = { status: "approved", isAvailable: true };
@@ -49,7 +47,6 @@ async function enrichItems(db, items) {
             image: vendor.image || null,
             location: vendor.location || "",
             premium: isPremiumUser(vendor),
-            subscriptionPlan: vendor.subscriptionPlan || "free",
           }
         : null,
       vendorName: vendor ? vendor.businessName || vendor.name || "" : "",
@@ -153,21 +150,7 @@ function createMenuItemsRouter(ctx) {
           {
             $addFields: {
               _premiumRank: {
-                $cond: [
-                  {
-                    $and: [
-                      { $eq: [{ $first: "$_vendor.subscriptionPlan" }, "premium"] },
-                      {
-                        $in: [
-                          { $first: "$_vendor.subscriptionStatus" },
-                          ["active", "trialing", "past_due"],
-                        ],
-                      },
-                    ],
-                  },
-                  0,
-                  1,
-                ],
+                $cond: [{ $eq: [{ $first: "$_vendor.premium" }, true] }, 0, 1],
               },
             },
           },
@@ -219,10 +202,9 @@ function createMenuItemsRouter(ctx) {
   // POST /api/menu-items - vendor creates (starts as pending)
   router.post("/", verifyToken, verifyRole("vendor"), asyncHandler(async (req, res) => {
     const data = validateItemPayload(req.body || {});
-    // Free plan enforcement: creating beyond 3 *active* items is blocked.
-    // (New items are pending, so this stops a free vendor who already has
-    // 3 active items from submitting more; admin approval re-checks too.)
-    await assertCanActivate(db, req.user);
+    // Premium gate: only lifetime-Premium vendors may create products.
+    // Enforced here on the server — never trust a frontend premium flag.
+    requirePremiumVendor(req.user);
     const now = new Date();
     const doc = {
       vendorId: req.userId,
@@ -257,11 +239,6 @@ function createMenuItemsRouter(ctx) {
 
     const now = new Date();
     const updates = { ...data, updatedAt: now };
-
-    const togglingAvailable = data.isAvailable === true && item.isAvailable !== true;
-    if (togglingAvailable && item.status === "approved") {
-      await assertCanActivate(db, req.user, item._id.toString());
-    }
 
     const publicFields = ["itemName", "category", "description", "price", "location", "images"];
     const changedPublic = publicFields.some((f) => data[f] !== undefined && String(data[f]) !== String(item[f]));

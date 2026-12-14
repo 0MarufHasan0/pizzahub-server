@@ -4,13 +4,14 @@ const {
   asyncHandler,
   isValidId,
   toObjectId,
-  escapeRegex,
   serializeUser,
-  findUserById,
 } = require("../utils/helpers");
 const { PUBLIC_ITEM_FILTER } = require("./menuItems");
 
-const ORDER_STATUSES = ["pending", "accepted", "rejected", "cancelled"];
+// Order lifecycle: pending -> accepted -> completed
+//                  pending -> cancelled (customer or vendor)
+//                  accepted -> cancelled (vendor only)
+const ORDER_STATUSES = ["pending", "accepted", "cancelled", "completed"];
 
 async function enrichOrders(db, orders) {
   if (!orders.length) return orders;
@@ -27,6 +28,8 @@ async function enrichOrders(db, orders) {
     itemName: o.itemName,
     itemImage: o.itemImage,
     itemPrice: o.itemPrice,
+    quantity: o.quantity || 1,
+    totalAmount: o.totalAmount != null ? o.totalAmount : (o.itemPrice || 0) * (o.quantity || 1),
     deliveryDate: o.deliveryDate,
     deliveryAddress: o.deliveryAddress,
     message: o.message || "",
@@ -44,10 +47,11 @@ function createOrdersRouter(ctx) {
   const router = express.Router();
   const orders = () => db.collection("orders");
 
-  // POST /api/orders - customer places an order. Price/vendor/item are
-  // read from MongoDB on the server; the frontend cannot set them.
-  router.post("/", verifyToken, verifyRole("customer"), asyncHandler(async (req, res) => {
-    const { itemId, deliveryDate, deliveryAddress, message } = req.body || {};
+  // POST /api/orders - role "user" (customer) places an order.
+  // Item price, quantity total and vendor are taken from MongoDB/server
+  // values only — frontend-supplied prices or totals are ignored.
+  router.post("/", verifyToken, verifyRole("user"), asyncHandler(async (req, res) => {
+    const { itemId, deliveryDate, deliveryAddress, message, quantity } = req.body || {};
     if (!isValidId(itemId)) throw new ApiError(400, "Invalid item id");
     const address = String(deliveryAddress || "").trim();
     if (address.length < 5) throw new ApiError(400, "Delivery address is required");
@@ -56,6 +60,11 @@ function createOrdersRouter(ctx) {
     const startOfDay = new Date(date); startOfDay.setHours(0, 0, 0, 0);
     const today = new Date(); today.setHours(0, 0, 0, 0);
     if (startOfDay < today) throw new ApiError(400, "Delivery date cannot be in the past");
+
+    const qty = quantity === undefined ? 1 : Number(quantity);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 100) {
+      throw new ApiError(400, "Quantity must be a whole number between 1 and 100");
+    }
 
     const item = await db.collection("menuItems").findOne({ _id: toObjectId(itemId), ...PUBLIC_ITEM_FILTER });
     if (!item) throw new ApiError(404, "Menu item not found or not available");
@@ -86,6 +95,8 @@ function createOrdersRouter(ctx) {
       itemName: item.itemName,
       itemImage: (item.images && item.images[0]) || null,
       itemPrice: item.price,
+      quantity: qty,
+      totalAmount: Math.round(item.price * qty * 100) / 100,
       status: "pending",
       statusHistory: [{ status: "pending", at: now, by: req.userId }],
       createdAt: now,
@@ -97,18 +108,18 @@ function createOrdersRouter(ctx) {
   }));
 
   // GET /api/orders/my-orders (customer)
-  router.get("/my-orders", verifyToken, verifyRole("customer"), asyncHandler(async (req, res) => {
+  router.get("/my-orders", verifyToken, verifyRole("user"), asyncHandler(async (req, res) => {
     const docs = await orders().find({ customerId: req.userId }).sort({ createdAt: -1 }).limit(200).toArray();
     res.json({ success: true, orders: await enrichOrders(db, docs) });
   }));
 
-  // GET /api/orders/vendor-orders (vendor)
+  // GET /api/orders/vendor-orders (vendor incoming orders)
   router.get("/vendor-orders", verifyToken, verifyRole("vendor"), asyncHandler(async (req, res) => {
     const docs = await orders().find({ vendorId: req.userId }).sort({ createdAt: -1 }).limit(200).toArray();
     res.json({ success: true, orders: await enrichOrders(db, docs) });
   }));
 
-  // GET /api/orders/admin (admin oversight)
+  // GET /api/orders/admin (admin oversight; canonical route is /api/admin/orders)
   router.get("/admin", verifyToken, verifyRole("admin"), asyncHandler(async (req, res) => {
     const filter = {};
     if (req.query.status && ORDER_STATUSES.includes(req.query.status)) filter.status = req.query.status;
@@ -132,38 +143,52 @@ function createOrdersRouter(ctx) {
     res.json({ success: true, order: enriched });
   }));
 
-  async function transition(req, res, { fromRole, fromField, toStatus }) {
+  async function transition(req, res, { fromField, toStatus, allowedFrom }) {
     const order = await loadOrder(req);
     if (String(order[fromField]) !== req.userId) {
       throw new ApiError(403, "This order does not belong to you");
     }
-    if (order.status !== "pending") {
-      throw new ApiError(400, `Only pending orders can be ${toStatus === "cancelled" ? "cancelled" : toStatus}`);
+    if (!allowedFrom.includes(order.status)) {
+      throw new ApiError(400, `This order cannot be ${toStatus} from its current status (${order.status})`);
     }
     const now = new Date();
-    await orders().updateOne(
-      { _id: order._id, status: "pending" },
+    const result = await orders().updateOne(
+      { _id: order._id, status: order.status },
       {
         $set: { status: toStatus, updatedAt: now },
         $push: { statusHistory: { status: toStatus, at: now, by: req.userId } },
       }
     );
+    if (result.modifiedCount !== 1) {
+      throw new ApiError(409, "Order status changed already — refresh and try again");
+    }
     const fresh = await orders().findOne({ _id: order._id });
     const [enriched] = await enrichOrders(db, [fresh]);
     res.json({ success: true, order: enriched });
   }
 
-  // PATCH /api/orders/:id/cancel (customer, own pending only)
-  router.patch("/:id/cancel", verifyToken, verifyRole("customer"), asyncHandler((req, res) =>
-    transition(req, res, { fromRole: "customer", fromField: "customerId", toStatus: "cancelled" })));
+  // PATCH /api/orders/:id/cancel
+  // Customer: own pending orders only. Vendor: own incoming pending or
+  // accepted orders. Ownership + allowed-from status enforced server-side.
+  router.patch("/:id/cancel", verifyToken, asyncHandler(async (req, res) => {
+    const order = await loadOrder(req);
+    if (req.user.role === "user" && String(order.customerId) === req.userId) {
+      if (order.status !== "pending") throw new ApiError(400, "Only pending orders can be cancelled by the customer");
+      return transition(req, res, { fromField: "customerId", toStatus: "cancelled", allowedFrom: ["pending"] });
+    }
+    if (req.user.role === "vendor" && String(order.vendorId) === req.userId) {
+      return transition(req, res, { fromField: "vendorId", toStatus: "cancelled", allowedFrom: ["pending", "accepted"] });
+    }
+    throw new ApiError(403, "This order does not belong to you");
+  }));
 
-  // PATCH /api/orders/:id/accept (vendor, own incoming pending only)
+  // PATCH /api/orders/:id/accept (vendor: own incoming pending only)
   router.patch("/:id/accept", verifyToken, verifyRole("vendor"), asyncHandler((req, res) =>
-    transition(req, res, { fromRole: "vendor", fromField: "vendorId", toStatus: "accepted" })));
+    transition(req, res, { fromField: "vendorId", toStatus: "accepted", allowedFrom: ["pending"] })));
 
-  // PATCH /api/orders/:id/reject (vendor, own incoming pending only)
-  router.patch("/:id/reject", verifyToken, verifyRole("vendor"), asyncHandler((req, res) =>
-    transition(req, res, { fromRole: "vendor", fromField: "vendorId", toStatus: "rejected" })));
+  // PATCH /api/orders/:id/complete (vendor: own accepted only)
+  router.patch("/:id/complete", verifyToken, verifyRole("vendor"), asyncHandler((req, res) =>
+    transition(req, res, { fromField: "vendorId", toStatus: "completed", allowedFrom: ["accepted"] })));
 
   return router;
 }

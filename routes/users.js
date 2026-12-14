@@ -54,7 +54,7 @@ function createUsersRouter(ctx) {
   // GET /api/users (admin only) - search + role filter + pagination
   router.get("/", verifyToken, verifyRole("admin"), asyncHandler(async (req, res) => {
     const filter = {};
-    if (req.query.role && ["customer", "vendor", "admin"].includes(req.query.role)) {
+    if (req.query.role && ["user", "vendor", "admin"].includes(req.query.role)) {
       filter.role = req.query.role;
     }
     if (req.query.search) {
