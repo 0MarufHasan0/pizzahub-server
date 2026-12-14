@@ -119,8 +119,13 @@ npm install               # local install
 cp .env.example .env      # fill MONGODB_URI etc. (see below)
 npm run dev               # http://localhost:5000  (npm start in production)
 npm test                  # integration suite (in-memory MongoDB, 33 checks)
-npm run seed              # demo accounts + 8 approved items + 1 order
+npm run seed              # demo accounts + 8 approved items + 1 order (own in-process server)
 ```
+
+> Persistent seeding: with `MONGODB_URI` set and the dev server running, use
+> `SEED_BASE_URL=http://localhost:5000 npm run seed` (PowerShell:
+> `$env:SEED_BASE_URL="http://localhost:5000"; npm run seed`). In in-memory
+> dev mode the data lives only inside the running server process.
 
 Without `MONGODB_URI` (development only) the server falls back to an
 in-memory MongoDB — data is lost on restart. Production **requires**
