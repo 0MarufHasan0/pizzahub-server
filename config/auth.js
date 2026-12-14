@@ -2,20 +2,15 @@ const { betterAuth } = require("better-auth");
 const { mongodbAdapter } = require("better-auth/adapters/mongodb");
 const { jwt, bearer } = require("better-auth/plugins");
 
-const PROTECTED_FIELDS = [
-  "role",
-  "isBlocked",
-  "subscriptionPlan",
-  "subscriptionStatus",
-  "subscriptionExpiresAt",
-  "stripeCustomerId",
-  "stripeSubscriptionId",
-];
+// Fields a user must never set on themselves via signup/profile updates.
+// Premium is flipped only by the backend verify-payment flow; role and
+// blocked status are controlled by admins / manual MongoDB promotion.
+const PROTECTED_FIELDS = ["role", "isBlocked", "premium", "premiumActivatedAt"];
 
 function sanitizeRole(role) {
-  // Public registration can only ever create customer/vendor. Admin is
+  // Public registration can only ever create user/vendor. Admin is
   // promoted manually in MongoDB - never via signup or profile updates.
-  return role === "vendor" ? "vendor" : "customer";
+  return role === "vendor" ? "vendor" : "user";
 }
 
 function createAuth(db, client) {
@@ -35,7 +30,7 @@ function createAuth(db, client) {
   }
 
   return betterAuth({
-    appName: "PizzaHub",
+    appName: "Chotpoti & Fuska Marketplace",
     baseURL: process.env.BETTER_AUTH_URL || "http://localhost:5000",
     secret: process.env.BETTER_AUTH_SECRET,
     database: mongodbAdapter(db, { client, transaction: false }),
@@ -53,17 +48,15 @@ function createAuth(db, client) {
     plugins: [jwt(), bearer()],
     user: {
       additionalFields: {
-        role: { type: "string", required: false, defaultValue: "customer", input: true },
+        role: { type: "string", required: false, defaultValue: "user", input: true },
         isBlocked: { type: "boolean", required: false, defaultValue: false, input: false },
         businessName: { type: "string", required: false, input: true },
         restaurantDescription: { type: "string", required: false, input: true },
         location: { type: "string", required: false, input: true },
         phone: { type: "string", required: false, input: true },
-        subscriptionPlan: { type: "string", required: false, defaultValue: "free", input: false },
-        subscriptionStatus: { type: "string", required: false, defaultValue: "none", input: false },
-        subscriptionExpiresAt: { type: "date", required: false, input: false },
-        stripeCustomerId: { type: "string", required: false, input: false },
-        stripeSubscriptionId: { type: "string", required: false, input: false },
+        // Lifetime Premium (one-time payment, backend-verified only)
+        premium: { type: "boolean", required: false, defaultValue: false, input: false },
+        premiumActivatedAt: { type: "date", required: false, input: false },
       },
     },
     databaseHooks: {
@@ -74,11 +67,8 @@ function createAuth(db, client) {
               ...user,
               role: sanitizeRole(user.role),
               isBlocked: false,
-              subscriptionPlan: "free",
-              subscriptionStatus: user.subscriptionStatus || "none",
-              stripeCustomerId: undefined,
-              stripeSubscriptionId: undefined,
-              subscriptionExpiresAt: undefined,
+              premium: false,
+              premiumActivatedAt: undefined,
             },
           }),
         },

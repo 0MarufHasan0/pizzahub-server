@@ -1,12 +1,15 @@
 const { MongoClient } = require("mongodb");
 
+// Single reusable MongoClient for the whole process (Assignment §15):
+// the connection promise is cached, one client is shared by Better Auth
+// and every API route, and it is never closed per-request. Connections are
+// closed only on graceful server shutdown.
 let client = null;
 let db = null;
 let memoryServer = null;
+let initPromise = null;
 
-async function initDb() {
-  if (db) return { client, db };
-
+async function doInitDb() {
   const uri = process.env.MONGODB_URI;
   const dbName = process.env.DB_NAME || "pizzahub";
 
@@ -36,24 +39,33 @@ async function initDb() {
   return { client, db };
 }
 
+function initDb() {
+  if (db) return Promise.resolve({ client, db });
+  if (!initPromise) {
+    initPromise = doInitDb().catch((err) => {
+      // Allow a later retry after a failed first attempt.
+      initPromise = null;
+      throw err;
+    });
+  }
+  return initPromise;
+}
+
 async function ensureIndexes(database) {
   await database.collection("menuItems").createIndex({ vendorId: 1, status: 1, isAvailable: 1 });
   await database.collection("menuItems").createIndex({ status: 1, isAvailable: 1, createdAt: -1 });
   await database.collection("menuItems").createIndex({ category: 1, status: 1 });
-  await database.collection("menuItems").createIndex({ location: 1, status: 1 });
 
   await database.collection("orders").createIndex({ customerId: 1, createdAt: -1 });
   await database.collection("orders").createIndex({ vendorId: 1, status: 1, createdAt: -1 });
-  await database.collection("orders").createIndex({ itemId: 1, customerId: 1, deliveryDate: 1 });
+  await database.collection("orders").createIndex({ status: 1, createdAt: -1 });
 
+  // One payment record per Stripe Checkout Session (idempotent verification)
   await database
     .collection("transactions")
-    .createIndex({ stripeEventId: 1 }, { unique: true, sparse: true });
+    .createIndex({ stripeSessionId: 1 }, { unique: true, sparse: true });
+  await database.collection("transactions").createIndex({ userId: 1, createdAt: -1 });
   await database.collection("transactions").createIndex({ vendorId: 1, createdAt: -1 });
-
-  await database
-    .collection("stripeEvents")
-    .createIndex({ stripeEventId: 1 }, { unique: true });
 }
 
 function getDb() {
@@ -68,6 +80,8 @@ function getClient() {
 async function closeDb() {
   if (client) await client.close().catch(() => {});
   if (memoryServer) await memoryServer.stop().catch(() => {});
+  client = null;
+  initPromise = null;
 }
 
 module.exports = { initDb, ensureIndexes, getDb, getClient, closeDb };
