@@ -1,3 +1,9 @@
+// ============================================================
+//  Auth middleware
+//  verifyToken  -> JWT/session verify করে req.user বসায় (401/403)
+//  verifyRole   -> role check করে (customer/vendor/admin)
+//  verifyAdmin  -> একটাই middleware: verify + admin role check
+// ============================================================
 const { fromNodeHeaders } = require("better-auth/node");
 const { ApiError, findUserById } = require("../utils/helpers");
 

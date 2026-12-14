@@ -1,3 +1,9 @@
+// ============================================================
+//  MongoDB connection — পুরো server-এ একটাই connection
+//  একটা cached MongoClient promise ব্যবহার হয়, প্রতি request-এ
+//  নতুন connection তৈরি হয় না, আর request শেষে connection
+//  close-ও হয় না (শুধু server shutdown-এ বন্ধ হয়)।
+// ============================================================
 const { MongoClient } = require("mongodb");
 
 // Single reusable MongoClient for the whole process (Assignment §15):

@@ -1,3 +1,12 @@
+// ============================================================
+//  Routes: Products (menu items)
+//  GET    /api/menu-items              -> public list (approved only)
+//  GET    /api/menu-items/my           -> [vendor] নিজের products
+//  GET    /api/menu-items/:id          -> public detail
+//  POST   /api/menu-items              -> [vendor+premium] product তৈরি
+//  PATCH  /api/menu-items/:id          -> [vendor owner] edit
+//  DELETE /api/menu-items/:id          -> [vendor owner] delete
+// ============================================================
 const express = require("express");
 const { ObjectId } = require("mongodb");
 const {

@@ -1,3 +1,10 @@
+// ============================================================
+//  Routes: Vendors
+//  GET|POST|PATCH /api/vendors/profile   -> restaurant profile
+//  GET            /api/vendors/my-menu-items -> নিজের products
+//  GET            /api/vendors             -> [admin] সব vendor
+//  GET            /api/vendors/:id         -> [admin/self] একটা vendor
+// ============================================================
 const express = require("express");
 const {
   ApiError,

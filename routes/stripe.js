@@ -1,3 +1,10 @@
+// ============================================================
+//  Routes: Stripe (NO webhooks — verify-payment দিয়ে verification)
+//  POST /api/stripe/create-checkout-session -> [vendor] Checkout তৈরি
+//  POST /api/stripe/verify-payment          -> [vendor] payment verify করা
+//  GET  /api/stripe/premium-status          -> [vendor] premium + payments
+//  GET  /api/stripe/transactions            -> [vendor] payment history
+// ============================================================
 const express = require("express");
 const Stripe = require("stripe");
 const { ApiError, asyncHandler, serializeUser, isPremiumUser } = require("../utils/helpers");

@@ -1,3 +1,9 @@
+// ============================================================
+//  Routes: Dashboard statistics (আসল MongoDB data থেকে)
+//  GET /api/dashboard/user   (+ alias /customer) -> user overview
+//  GET /api/dashboard/vendor                    -> vendor overview
+//  GET /api/dashboard/admin                     -> admin overview + charts
+// ============================================================
 const express = require("express");
 const { asyncHandler, serializeUser, CATEGORIES } = require("../utils/helpers");
 const { enrichOrders } = require("./orders");

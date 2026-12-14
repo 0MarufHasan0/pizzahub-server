@@ -1,3 +1,11 @@
+// ============================================================
+//  Routes: Users
+//  GET   /api/users/me                 -> নিজের profile দেখা
+//  PATCH /api/users/profile            -> নিজের profile update
+//  GET   /api/users                    -> [admin] সব user (search/filter)
+//  GET   /api/users/:id                -> [admin/self] একটা user
+//  PATCH /api/users/:id/block|unblock  -> [admin] block/unblock
+// ============================================================
 const express = require("express");
 const {
   ApiError,

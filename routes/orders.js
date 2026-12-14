@@ -1,3 +1,13 @@
+// ============================================================
+//  Routes: Orders
+//  POST  /api/orders                   -> [user] নতুন order (quantity)
+//  GET   /api/orders/my-orders         -> [user] নিজের orders
+//  GET   /api/orders/vendor-orders     -> [vendor] incoming orders
+//  GET   /api/orders/:id               -> owner customer/vendor/admin
+//  PATCH /api/orders/:id/cancel        -> customer(pending)/vendor(pending+accepted)
+//  PATCH /api/orders/:id/accept        -> [vendor] pending -> accepted
+//  PATCH /api/orders/:id/complete      -> [vendor] accepted -> completed
+// ============================================================
 const express = require("express");
 const {
   ApiError,

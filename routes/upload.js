@@ -1,3 +1,7 @@
+// ============================================================
+//  Routes: Image upload (ImgBB)
+//  POST /api/upload/image -> [authenticated] file upload, URL return করে
+// ============================================================
 const express = require("express");
 const multer = require("multer");
 const { ApiError, asyncHandler } = require("../utils/helpers");

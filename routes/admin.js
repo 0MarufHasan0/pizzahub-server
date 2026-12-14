@@ -1,3 +1,11 @@
+// ============================================================
+//  Routes: Admin panel (সব route verifyAdmin দিয়ে protect করা)
+//  GET    /api/admin/menu-items            -> সব products (filter সহ)
+//  GET    /api/admin/menu-items/pending    -> approval queue
+//  PATCH  /api/admin/menu-items/:id/approve|reject|status
+//  DELETE /api/admin/menu-items/:id
+//  GET    /api/admin/orders|transactions|vendors|customers|settings
+// ============================================================
 const express = require("express");
 const {
   ApiError,
