@@ -77,8 +77,12 @@ async function start() {
   //         (express.json()-এর আগে mount করা হয় যাতে auth নিজে body পড়তে পারে)
   app.use("/api/auth", toNodeHandler(auth.handler));
 
-  // Step 7: Stripe router তৈরি (Checkout + verify-payment; webhook নেই)
+  // Step 7: Stripe router (subscription Checkout + webhook)
   const stripeModule = createStripeRouter(ctx);
+
+  // Webhook MUST use the raw body for signature verification —
+  // mount it BEFORE express.json() parses anything.
+  app.post("/api/stripe/webhook", express.raw({ type: "application/json" }), stripeModule.webhookHandler);
 
   // Step 8: JSON body parser
   app.use(express.json({ limit: "1mb" }));

@@ -8,8 +8,8 @@ A food marketplace for pizzas, sides, drinks and desserts with three roles: `use
 `vendor` (food seller), `admin`. Users browse approved products, order with a
 quantity (no online food payment), and track orders. Vendors manage products
 (admin-approved, ImgBB images) and incoming orders. **Product creation requires
-lifetime Premium** — a one-time Stripe payment verified by the backend
-(**no webhooks anywhere in this architecture**). Admins manage users, vendors,
+Premium subscription** — a recurring Stripe subscription activated and
+maintained only by signature-verified webhook events. Admins manage users, vendors,
 approvals, orders and payment records.
 
 Two sibling repos (all dependencies installed locally, nothing global):
@@ -51,7 +51,7 @@ pending/approved/rejected/inactive, isAvailable, isFeatured),
 totalAmount server-calculated, deliveryDate, deliveryAddress, message,
 status `pending|accepted|cancelled|completed`, statusHistory[]),
 `transactions` (userId/vendorId, userEmail, stripeSessionId UNIQUE,
-stripePaymentIntentId, priceId, amount, currency, plan `premium_lifetime`,
+stripePaymentIntentId, priceId, amount, currency, plan `premium_subscription`,
 status, verifiedAt).
 
 ## Authentication & roles
@@ -84,28 +84,35 @@ Admin: `GET /api/admin/menu-items(+/pending)`,
 Orders: `POST /api/orders` (quantity, server totals), `GET /my-orders|vendor-orders|admin|:id`,
 `PATCH /:id/cancel` (customer pending / vendor pending+accepted),
 `PATCH /:id/accept`, `PATCH /:id/complete`.
-Stripe: `POST /api/stripe/create-checkout-session`, `POST /api/stripe/verify-payment`,
-`GET /api/stripe/premium-status`, `GET /api/stripe/transactions`.
+Stripe: `POST /api/stripe/create-checkout-session`, `POST /api/stripe/webhook`
+(raw body, signature-verified), `GET /api/stripe/premium-status`,
+`GET /api/stripe/transactions`.
 Upload: `POST /api/upload/image` (ImgBB). Dashboards:
 `GET /api/dashboard/user` (alias `/customer`), `/vendor`, `/admin`.
 
-## Stripe flow — NO WEBHOOKS (by design)
+## Stripe flow — subscription + verified webhooks
 
 1. Authenticated vendor → `POST /api/stripe/create-checkout-session` creates a
-   Checkout Session: `mode:"payment"`, server-configured one-time Price ID
-   (`STRIPE_PRICE_ID`), quantity 1, `customer_email` prefilled from the
-   authenticated account, metadata `{userId, email, purpose:"premium_lifetime"}`,
+   Checkout Session: `mode:"subscription"`, server-configured recurring Price
+   ID (`STRIPE_PRICE_ID`), quantity 1, `customer_email` prefilled from the
+   authenticated account (body-supplied userId/email are ignored, so nobody
+   can create a session for another vendor), metadata
+   `{userId, vendorId, purpose:"premium_subscription"}`,
    `client_reference_id=userId`. Already-Premium vendors are refused.
 2. Stripe redirects to `/payment/success?session_id={CHECKOUT_SESSION_ID}`.
-3. Browser calls `POST /api/stripe/verify-payment` with that ID. The backend
-   retrieves the session (line items expanded) from Stripe and verifies:
-   session exists, metadata user matches the authenticated vendor, mode is
-   payment, `payment_status==="paid"`, line item Price ID matches env,
-   quantity exactly 1, amount matches the price.
-4. On success it inserts the payment record (unique `stripeSessionId` →
-   idempotent repeats) and sets `premium:true` + `premiumActivatedAt` on the
-   Better Auth user document. Any failure leaves Premium untouched.
-There is intentionally **no webhook endpoint, listener, or webhook secret**.
+   The success page trusts nothing — it polls `premium-status` until the
+   webhook lands (Premium is never activated from the redirect).
+3. Stripe delivers events to `POST /api/stripe/webhook` (raw body mounted
+   before `express.json()`). The handler verifies the signature with
+   `STRIPE_WEBHOOK_SECRET`, dedupes by event ID (`stripeEvents` unique),
+   and handles `checkout.session.completed` (re-retrieves the subscription,
+   checks the Price ID), `customer.subscription.created|updated|deleted`,
+   `invoice.paid` and `invoice.payment_failed`, syncing plan/status/expiry
+   onto the user document + upserting transaction records.
+4. Lifecycle: active/trialing → Premium; past_due or canceled keeps Premium
+   only until the paid-through date; deleted/expired → back to Free.
+   Secret keys and Stripe customer/subscription IDs never reach the client
+   (`premium-status`/`transactions` responses are stripped of them).
 
 ## ImgBB flow
 
@@ -132,8 +139,8 @@ All Orders/Payment Records/Settings).
 
 Server: `PORT, NODE_ENV, MONGODB_URI, DB_NAME, BETTER_AUTH_SECRET,
 BETTER_AUTH_URL, GOOGLE_CLIENT_ID/SECRET, STRIPE_SECRET_KEY, STRIPE_PRICE_ID`
-(one-time), `IMGBB_API_KEY, CLIENT_URL` (see `pizzahub-server/.env.example`;
-no webhook secret exists in this architecture). Client:
+(recurring), `STRIPE_WEBHOOK_SECRET, IMGBB_API_KEY, CLIENT_URL` (see
+`pizzahub-server/.env.example`). Client:
 `NEXT_PUBLIC_API_URL, NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`. Without
 `MONGODB_URI`, local dev falls back to in-memory MongoDB (ephemeral).
 
@@ -141,25 +148,26 @@ no webhook secret exists in this architecture). Client:
 
 Frontend → Vercel (`NEXT_PUBLIC_API_URL` = API origin); backend → any Node
 host with Atlas URI + prod env (`CLIENT_URL` = frontend origin). Google
-redirect: `<API_URL>/api/auth/callback/google`. **No Stripe webhook endpoint
-needs to be configured in production** — payment confirmation is pull-based
-via verify-payment. Seed a running Atlas-backed server with
+redirect: `<API_URL>/api/auth/callback/google`. Configure a Stripe webhook
+endpoint at `<API_URL>/api/stripe/webhook` with its `whsec_…` secret in prod
+(locally: `npm run stripe:listen` in `pizzahub-server`, then set the printed
+secret and restart the API). Seed a running Atlas-backed server with
 `SEED_BASE_URL=http://localhost:5000 npm run seed`.
 
 ## Verification performed
 
-Server integration suite (`npm test`, **41 checks**: role/premium signup
+Server integration suite (`npm test`, **48 checks**: role/premium signup
 sanitization, JWT 401/200, premium gate 403, category validation, approval,
 search/filter/sort, quantity server totals, order lifecycle incl. complete,
-no-webhook 404, unconfigured-Stripe 503, dashboards) on in-memory Mongo.
-Verify-payment logic: fake-Stripe-boundary script **11/11** (params, unpaid
-rejection, activation, idempotency, cross-user/wrong-price/wrong-qty
-rejection, repeat-purchase block); real Stripe test-mode: genuine Checkout
-Session created through the endpoint (mode payment, email prefilled, correct
-one-time price) and unpaid verification correctly rejected (**6/6**) — note
-the §6-specified Price ID `price_1UmEbC2OqoijypTXMLY5eWPq` **does not exist**
-in the account; the verified one-time price `price_1UmargBnGETUj8J81MvMI7A8`
-configured in server `.env` is used instead. Client lint (0 errors), build
+verifyAdmin 401/403, webhook-only activation guards, dashboards) on
+in-memory Mongo. Webhook logic with a fake Stripe boundary **10/10**
+(session bound to caller, activation, dedupe, invalid-signature rejection,
+past_due/canceled paid-through handling, expiry→Free, wrong-price checkout
+rejection); real Stripe test-mode: genuine subscription Checkout Session
+created through the endpoint (mode subscription, email prefilled, verified
+recurring price) and a forged webhook correctly rejected (**5/5**). The
+configured recurring Price ID was verified via the Stripe API (active,
+monthly, $10 USD). Client lint (0 errors), build
 (31 routes), and production smoke test pass. Atlas + ImgBB + Google redirect
 URL verified live earlier; a full paid browser checkout and Google consent
 flow remain manual steps (see server README).

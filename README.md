@@ -3,8 +3,8 @@
 Express API for the marketplace: Better Auth (MongoDB adapter, email/password
 + Google, JWT plugin), role-based authorization (`user|vendor|admin`),
 premium-gated product management with admin approval, quantity orders with a
-full lifecycle, **one-time lifetime Premium via Stripe Checkout +
-backend verify-payment (no webhooks)**, and ImgBB uploads. The Next.js client
+full lifecycle, **Premium subscription via Stripe Checkout, activated and
+maintained only by signature-verified webhooks**, and ImgBB uploads. The Next.js client
 is the sibling repo; **no Next.js API routes exist**.
 
 ## Stack
@@ -21,32 +21,42 @@ config/db.js        one reusable MongoClient, indexes, dev in-memory fallback
 config/auth.js      Better Auth factory (roles, premium boolean, hooks, JWT)
 middleware/auth.js  verifyToken (JWT via auth.api.verifyJWT, else session)
 routes/             users, vendors, menuItems, orders, admin, dashboard,
-                    stripe (checkout + verify-payment only), upload
+                    stripe (checkout + webhook), upload
 scripts/            seed.js (demo data) · integration-test.js (npm test)
 ```
 
 ## Key flows
 
-### Premium without webhooks
+### Premium subscription via verified webhooks
 
 `POST /api/stripe/create-checkout-session` (vendor only; identity/email from
-the authenticated session; `mode:"payment"`, one-time Price ID from
-`STRIPE_PRICE_ID`, quantity 1, `customer_email` prefilled, metadata +
-`client_reference_id` = user id; already-Premium vendors refused) →
-browser returns to `/payment/success?session_id=…` → frontend calls
-`POST /api/stripe/verify-payment` → backend retrieves the session from Stripe
-(expanded line items) and verifies: metadata user matches the caller, mode is
-payment, `payment_status==="paid"`, Price ID matches env, quantity exactly 1,
-amount matches. Only then: insert payment record (unique `stripeSessionId`,
-idempotent repeats return the existing record) and set `premium:true` +
-`premiumActivatedAt` on the Better Auth user document. **There is no webhook
-endpoint, listener, or webhook secret anywhere in this project.**
+the authenticated session — body-supplied userId/email are ignored, so
+nobody can create a session for another vendor; `mode:"subscription"`,
+recurring Price ID from `STRIPE_PRICE_ID`, quantity 1, `customer_email`
+prefilled, metadata + `subscription_data` metadata + `client_reference_id` =
+user id; already-Premium vendors refused) → browser returns to
+`/payment/success?session_id=…` (trusted for nothing — the page only polls
+`premium-status`) → Stripe delivers events to `POST /api/stripe/webhook`
+(raw body mounted before `express.json()`; signature verified with
+`STRIPE_WEBHOOK_SECRET`; event IDs deduped in `stripeEvents`). Handled
+events: `checkout.session.completed` (subscription re-retrieved + Price ID
+checked), `customer.subscription.created|updated|deleted`, `invoice.paid`,
+`invoice.payment_failed`. Sync writes plan/status/expiry onto the Better
+Auth user document and upserts transactions by event ID — active/trialing
+(or past_due/canceled within the paid-through date) = Premium; deleted or
+expired = Free again. Secret keys and Stripe customer/subscription IDs
+never reach API responses.
 
-> Price note: the exact ID in the original brief (`price_1UmEbC2OqoijypTXMLY5eWPq`)
-> was checked against the Stripe account and **does not exist** there. The
-> configured `STRIPE_PRICE_ID` is the verified active one-time price
-> (`price_1UmargBnGETUj8J81MvMI7A8`, $10 USD) from the supplied snippet.
-> Always verify a price’s `type` via the Stripe API before configuring it.
+Local webhook testing: install Stripe CLI (`winget install --id
+Stripe.StripeCli -e --source winget`), set `STRIPE_API_KEY` in your shell,
+run `npm run stripe:listen`, copy the printed `whsec_…` into server `.env`
+as `STRIPE_WEBHOOK_SECRET`, restart the API, then pay with test card
+`4242 4242 4242 4242`. Production: create a dashboard webhook endpoint for
+`<API_URL>/api/stripe/webhook` subscribed to the six events above.
+
+> Price note: the configured `STRIPE_PRICE_ID` is verified via the Stripe
+> API (active, recurring monthly, $10 USD). Always verify a price’s `type`
+> before configuring it — one-time prices cannot be used for subscriptions.
 
 ### Product creation gate & approval
 
@@ -91,13 +101,13 @@ admin `GET /api/vendors`, `GET /api/vendors/:id` · Products: public
 Admin: menu approvals/status/delete, `GET /api/admin/orders|transactions|vendors|customers|settings` ·
 Orders: `POST /api/orders`, `GET /my-orders|vendor-orders|admin|:id`,
 `PATCH /:id/cancel|accept|complete` · Stripe:
-`POST /api/stripe/create-checkout-session`, `POST /api/stripe/verify-payment`,
-`GET /api/stripe/premium-status`, `GET /api/stripe/transactions` ·
+`POST /api/stripe/create-checkout-session`, `POST /api/stripe/webhook`
+(raw body), `GET /api/stripe/premium-status`, `GET /api/stripe/transactions` ·
 Upload `POST /api/upload/image` · Dashboards `GET /api/dashboard/user|vendor|admin`
 (alias `/customer`) · `GET /api/health`.
 
 Collections: Better Auth’s + `menuItems`, `orders`, `transactions`
-(unique `stripeSessionId`).
+(unique `stripeEventId`), `stripeEvents` (webhook idempotency).
 
 ## Install & run locally
 
@@ -106,7 +116,7 @@ Collections: Better Auth’s + `menuItems`, `orders`, `transactions`
 npm install
 cp .env.example .env       # MONGODB_URI (Atlas), BETTER_AUTH_SECRET, etc.
 npm run dev                # http://localhost:5000 (npm start in production)
-npm test                   # 41-check integration suite (in-memory Mongo)
+npm test                   # 48-check integration suite (in-memory Mongo)
 npm run seed               # demo data (own in-process server; ephemeral in memory mode)
 ```
 
@@ -120,9 +130,9 @@ production requires `MONGODB_URI`.
 
 See `.env.example`: `PORT, NODE_ENV, MONGODB_URI, DB_NAME, BETTER_AUTH_SECRET`
 (generate: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`),
-`BETTER_AUTH_URL, GOOGLE_CLIENT_ID/SECRET, STRIPE_SECRET_KEY, STRIPE_PRICE_ID`
-(**one-time** price), `IMGBB_API_KEY, CLIENT_URL`. There is deliberately no
-webhook secret variable.
+`BETTER_AUTH_URL, GOOGLE_CLIENT_ID/SECRET, STRIPE_SECRET_KEY,
+STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_ID` (**recurring** price),
+`IMGBB_API_KEY, CLIENT_URL`.
 
 ## Admin account setup
 
@@ -140,17 +150,21 @@ db.getSiblingDB("pizzahub").getCollection("user").updateOne(
 Frontend → Vercel (`NEXT_PUBLIC_API_URL` = API origin). Backend → any Node
 host with `MONGODB_URI`, `BETTER_AUTH_SECRET/URL`, Google/Stripe/ImgBB env,
 `CLIENT_URL` = frontend origin(s). Google redirect:
-`<api-domain>/api/auth/callback/google`. **No Stripe webhook endpoint needs
-to be configured** — confirmation is pull-based via verify-payment.
+`<api-domain>/api/auth/callback/google`. Stripe webhook endpoint:
+`<api-domain>/api/stripe/webhook` (six subscription events) with its
+`STRIPE_WEBHOOK_SECRET` set in the host env.
 
 ## Remaining manual setup
 
 - Configured + verified locally: Atlas connection (ping/collections/sign-up),
   ImgBB upload through the API (201), Google `client_id` in the generated
-  OAuth URL, Stripe test-mode Checkout creation (mode payment, email
-  prefilled, correct one-time price) and verify-payment logic (fake-boundary
-  suite 11/11; real unpaid session correctly rejected 6/6).
-- Still yours: (1) one **paid browser checkout** with test card
+  OAuth URL, Stripe test-mode subscription Checkout creation (mode
+  subscription, email prefilled, verified recurring price), webhook logic
+  (fake-boundary suite 10/10 incl. dedupe/cancel/expiry; real forged webhook
+  rejected 5/5 checks), and `npm run stripe:listen` forwarding verified.
+- Still yours: (1) set a real `STRIPE_WEBHOOK_SECRET` per environment
+  (locally via `npm run stripe:listen`; production via dashboard endpoint)
+  and run one **paid browser checkout** with test card
   `4242 4242 4242 4242` to observe live activation end-to-end; (2) register
   Google redirect URI `http://localhost:5000/api/auth/callback/google` + JS
   origin `http://localhost:3000` in Google Cloud Console (plus production

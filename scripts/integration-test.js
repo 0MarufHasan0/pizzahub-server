@@ -175,13 +175,17 @@ async function main() {
     const rejectGone = await api("PATCH", `/api/orders/${order2Id}/reject`, { cookie: vendorSignup.cookie });
     check("no reject endpoint/status (404 or 400)", rejectGone.status === 404 || rejectGone.status === 400, `got ${rejectGone.status}`);
 
-    console.log("== stripe (unconfigured) + no webhook ==");
+    console.log("== stripe (unconfigured) + webhook-only activation ==");
     const stripeRes = await api("POST", "/api/stripe/create-checkout-session", { cookie: vendorSignup.cookie });
     check("Stripe checkout without secret -> 503 (already-premium check happens after config check)", stripeRes.status === 503, `got ${stripeRes.status}`);
     const verifyRes = await api("POST", "/api/stripe/verify-payment", { body: { sessionId: "cs_test_fake" }, cookie: vendorSignup.cookie });
-    check("verify-payment without secret -> 503 (never activates)", verifyRes.status === 503, `got ${verifyRes.status}`);
+    check("verify-payment endpoint removed -> 404 (webhook-only activation)", verifyRes.status === 404, `got ${verifyRes.status}`);
     const webhookRes = await fetch(`${base}/api/stripe/webhook`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-    check("webhook endpoint does not exist -> 404 (no-webhook architecture)", webhookRes.status === 404, `got ${webhookRes.status}`);
+    check("webhook without configured secret -> 503 (never trusted)", webhookRes.status === 503, `got ${webhookRes.status}`);
+    const premStatus = await api("GET", "/api/stripe/premium-status", { cookie: vendorSignup.cookie });
+    check("premium-status reflects webhook-synced DB state", premStatus.status === 200 && premStatus.data.premium === true, `got ${premStatus.status}`);
+    const premStatusUser = await api("GET", "/api/stripe/premium-status", { cookie: customerLogin.cookie });
+    check("premium-status is vendor-only -> 403 for user", premStatusUser.status === 403, `got ${premStatusUser.status}`);
 
     console.log("== verifyAdmin guard ==");
     const vendorAsAdmin = await api("GET", "/api/admin/menu-items", { cookie: vendorSignup.cookie });

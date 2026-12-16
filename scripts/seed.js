@@ -98,14 +98,22 @@ async function main() {
   if (started?._promoteAdmin) {
     await started._promoteAdmin(DEMO.admin.email);
     console.log("[seed] promoted demo admin in database");
-    // Local-demo only: simulate a backend-verified payment result so the
-    // demo vendor can create products. Real Premium is set exclusively by
-    // POST /api/stripe/verify-payment after Stripe confirmation.
+    // Local-demo only: simulate a webhook-synced subscription so the demo
+    // vendor can create products. Real Premium is set exclusively by
+    // verified Stripe webhook events (routes/stripe.js).
     await started.db.collection("user").updateOne(
       { email: DEMO.vendor.email },
-      { $set: { premium: true, premiumActivatedAt: new Date() } }
+      {
+        $set: {
+          premium: true,
+          premiumActivatedAt: new Date(),
+          subscriptionPlan: "premium",
+          subscriptionStatus: "active",
+          subscriptionExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+        },
+      }
     );
-    console.log("[seed] demo vendor set to Premium (simulated verified payment, local demo only)");
+    console.log("[seed] demo vendor set to Premium (simulated webhook-synced subscription, local demo only)");
   } else {
     console.warn("[seed] WARNING: could not promote admin (no DB handle) - approve items manually as admin");
   }

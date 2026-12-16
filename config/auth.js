@@ -5,7 +5,17 @@ const { jwt, bearer } = require("better-auth/plugins");
 // Fields a user must never set on themselves via signup/profile updates.
 // Premium is flipped only by the backend verify-payment flow; role and
 // blocked status are controlled by admins / manual MongoDB promotion.
-const PROTECTED_FIELDS = ["role", "isBlocked", "premium", "premiumActivatedAt"];
+const PROTECTED_FIELDS = [
+  "role",
+  "isBlocked",
+  "premium",
+  "premiumActivatedAt",
+  "subscriptionPlan",
+  "subscriptionStatus",
+  "subscriptionExpiresAt",
+  "stripeCustomerId",
+  "stripeSubscriptionId",
+];
 
 function sanitizeRole(role) {
   // Public registration can only ever create user/vendor. Admin is
@@ -63,9 +73,15 @@ function createAuth(db, client) {
         restaurantDescription: { type: "string", required: false, input: true },
         location: { type: "string", required: false, input: true },
         phone: { type: "string", required: false, input: true },
-        // Lifetime Premium (one-time payment, backend-verified only)
+        // Premium (Stripe subscription, synced ONLY by verified webhooks).
+        // `premium` boolean mirrors subscription state for convenience.
         premium: { type: "boolean", required: false, defaultValue: false, input: false },
         premiumActivatedAt: { type: "date", required: false, input: false },
+        subscriptionPlan: { type: "string", required: false, defaultValue: "free", input: false },
+        subscriptionStatus: { type: "string", required: false, defaultValue: "none", input: false },
+        subscriptionExpiresAt: { type: "date", required: false, input: false },
+        stripeCustomerId: { type: "string", required: false, input: false },
+        stripeSubscriptionId: { type: "string", required: false, input: false },
       },
     },
     databaseHooks: {
@@ -78,6 +94,11 @@ function createAuth(db, client) {
               isBlocked: false,
               premium: false,
               premiumActivatedAt: undefined,
+              subscriptionPlan: "free",
+              subscriptionStatus: "none",
+              subscriptionExpiresAt: undefined,
+              stripeCustomerId: undefined,
+              stripeSubscriptionId: undefined,
             },
           }),
         },

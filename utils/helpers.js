@@ -36,11 +36,21 @@ function pagination(req, defaultLimit = 12, maxLimit = 50) {
   return { page, limit, skip: (page - 1) * limit };
 }
 
-// Premium is a lifetime one-time purchase stored as a boolean on the
-// Better Auth user document. It is set ONLY by the backend verify-payment
-// flow after independently confirming a paid Stripe Checkout Session.
-function isPremiumUser(user) {
-  return Boolean(user && user.premium === true);
+// Premium comes from a Stripe subscription, mirrored onto the Better Auth
+// user document ONLY by verified webhook events. A user is premium while
+// their subscription is active/trialing, or past_due/canceled but still
+// within the paid-through period. The legacy lifetime `premium` boolean
+// (from the previous one-time model) is also honored for old records.
+function isPremiumUser(user, now = new Date()) {
+  if (!user) return false;
+  if (user.premium === true) return true;
+  if (user.subscriptionPlan !== "premium") return false;
+  const status = user.subscriptionStatus || "";
+  if (["active", "trialing"].includes(status)) return true;
+  if (user.subscriptionExpiresAt && new Date(user.subscriptionExpiresAt) > now) {
+    return ["past_due", "canceled"].includes(status);
+  }
+  return false;
 }
 
 function requirePremiumVendor(user) {
@@ -66,8 +76,11 @@ function serializeUser(u) {
     restaurantDescription: u.restaurantDescription || "",
     location: u.location || "",
     phone: u.phone || "",
-    premium: Boolean(u.premium),
+    premium: isPremiumUser(u),
     premiumActivatedAt: u.premiumActivatedAt || null,
+    subscriptionPlan: u.subscriptionPlan || "free",
+    subscriptionStatus: u.subscriptionStatus || "none",
+    subscriptionExpiresAt: u.subscriptionExpiresAt || null,
     createdAt: u.createdAt || null,
     updatedAt: u.updatedAt || null,
   };

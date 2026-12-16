@@ -66,7 +66,13 @@ async function ensureIndexes(database) {
   await database.collection("orders").createIndex({ vendorId: 1, status: 1, createdAt: -1 });
   await database.collection("orders").createIndex({ status: 1, createdAt: -1 });
 
-  // One payment record per Stripe Checkout Session (idempotent verification)
+  // Webhook idempotency: each Stripe event ID is processed exactly once
+  await database
+    .collection("stripeEvents")
+    .createIndex({ stripeEventId: 1 }, { unique: true });
+  await database
+    .collection("transactions")
+    .createIndex({ stripeEventId: 1 }, { unique: true, sparse: true });
   await database
     .collection("transactions")
     .createIndex({ stripeSessionId: 1 }, { unique: true, sparse: true });
