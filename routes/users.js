@@ -65,6 +65,8 @@ function createUsersRouter(ctx) {
     if (req.query.role && ["user", "vendor", "admin"].includes(req.query.role)) {
       filter.role = req.query.role;
     }
+    if (req.query.premium === "true") filter.premium = true;
+    if (req.query.premium === "false") filter.premium = { $ne: true };
     if (req.query.search) {
       const rx = new RegExp(escapeRegex(req.query.search), "i");
       filter.$or = [{ name: rx }, { email: rx }];

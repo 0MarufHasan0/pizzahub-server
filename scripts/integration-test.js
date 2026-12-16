@@ -193,6 +193,8 @@ async function main() {
     check("vendor dashboard stats", vDash.status === 200 && vDash.data.stats.totalMenuItems === 4 && vDash.data.stats.approvedMenuItems === 4 && vDash.data.stats.completedOrders === 1 && vDash.data.stats.cancelledOrders === 1, JSON.stringify(vDash.data?.stats));
     const aDash = await api("GET", "/api/dashboard/admin", { cookie: adminLogin.cookie });
     check("admin dashboard stats", aDash.status === 200 && aDash.data.stats.pendingMenuItems === 0 && aDash.data.stats.premiumVendors === 1 && aDash.data.stats.completedOrders === 1, JSON.stringify(aDash.data?.stats));
+    const premFilter = await api("GET", "/api/users?premium=true", { cookie: adminLogin.cookie });
+    check("admin premium filter returns only premium vendor", premFilter.status === 200 && premFilter.data.users.length === 1 && premFilter.data.users[0].email === "tvendor@pizzahub.demo", JSON.stringify(premFilter.data.users?.map((u) => u.email)));
     const cDash = await api("GET", "/api/dashboard/user", { cookie: customerLogin.cookie });
     check("user dashboard stats", cDash.status === 200 && cDash.data.stats.totalOrders === 2 && cDash.data.stats.completed === 1 && cDash.data.stats.cancelled === 1, JSON.stringify(cDash.data?.stats));
   } finally {
