@@ -54,6 +54,14 @@ async function start() {
     cors({
       origin(origin, cb) {
         if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
+        // Dev convenience: Next.js may run on 3000/3001/3002… depending on
+        // port conflicts — allow any localhost port outside production.
+        if (
+          process.env.NODE_ENV !== "production" &&
+          /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+        ) {
+          return cb(null, true);
+        }
         cb(null, false);
       },
       credentials: true,
