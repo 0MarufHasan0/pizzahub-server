@@ -1,4 +1,4 @@
-# Chotpoti & Fuska Marketplace — Server
+# PizzaHub — Server
 
 Express API for the marketplace: Better Auth (MongoDB adapter, email/password
 + Google, JWT plugin), role-based authorization (`user|vendor|admin`),
@@ -51,8 +51,10 @@ endpoint, listener, or webhook secret anywhere in this project.**
 ### Product creation gate & approval
 
 `POST /api/menu-items` requires `premium===true` on the trusted user record
-(403 `PREMIUM_REQUIRED` otherwise). Categories are exactly **Chotpoti** and
-**Fuska**. New products are `pending` (invisible publicly); admins approve or
+(403 `PREMIUM_REQUIRED` otherwise). Categories are exactly the six PizzaHub
+categories: Classic Pizzas, Vegetarian Pizzas, Meat Lovers, Specialty /
+Gourmet Pizzas, Sides & Appetizers, Beverages & Desserts. New products are
+`pending` (invisible publicly); admins approve or
 reject; editing public fields of an approved product returns it to pending.
 Public list returns only `approved && isAvailable`, with server-side
 search/category/location/price-range/sort/pagination.

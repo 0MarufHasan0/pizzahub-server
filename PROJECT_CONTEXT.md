@@ -1,10 +1,10 @@
-# Chotpoti & Fuska Marketplace — Project Context
+# PizzaHub — Project Context
 
 This document describes the **actual implemented** system (not planned features).
 
 ## Overview
 
-A food marketplace for Chotpoti and Fuska with three roles: `user` (customer),
+A food marketplace for pizzas, sides, drinks and desserts with three roles: `user` (customer),
 `vendor` (food seller), `admin`. Users browse approved products, order with a
 quantity (no online food payment), and track orders. Vendors manage products
 (admin-approved, ImgBB images) and incoming orders. **Product creation requires
@@ -19,7 +19,7 @@ Two sibling repos (all dependencies installed locally, nothing global):
 
 ## Folder structure
 
-Client: `src/app` (home, `browse-chotpoti`, legacy `menu` + `menu/[id]`,
+Client: `src/app` (home, `menu` + `menu/[id]`, alias `browse-chotpoti`,
 auth, `payment/{success,cancel}`, `dashboard/{user,vendor,admin}`),
 `src/components` (ui/ shadcn-style, navbar/footer, `browse-products`,
 dashboard shell, forms/guards/tables), `src/lib` (auth-client, api, constants).
@@ -44,7 +44,7 @@ MongoTopologyClosedError lifecycle bug). Better Auth collections: `user`
 (name, email, image, role `user|vendor|admin`, isBlocked, businessName,
 restaurantDescription, location, phone, **premium Boolean default false**,
 premiumActivatedAt), `session`, `account`, `verification`, `jwks`.
-Business: `menuItems` (vendorId, itemName, category `Chotpoti|Fuska`,
+Business: `menuItems` (vendorId, itemName, category — one of the six PizzaHub categories: Classic Pizzas, Vegetarian Pizzas, Meat Lovers, Specialty / Gourmet Pizzas, Sides & Appetizers, Beverages & Desserts —
 description, price, location, images[], status
 pending/approved/rejected/inactive, isAvailable, isFeatured),
 `orders` (itemId, vendorId, customerId, product snapshots, quantity,
