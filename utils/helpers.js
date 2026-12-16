@@ -53,12 +53,28 @@ function isPremiumUser(user, now = new Date()) {
   return false;
 }
 
-function requirePremiumVendor(user) {
-  if (!isPremiumUser(user)) {
+// Free plan: maximum 3 ACTIVE items (approved + available). Premium
+// subscription removes the limit. Enforced on create, on availability
+// toggle, and on admin approval — always server-side.
+const FREE_ACTIVE_LIMIT = 3;
+
+async function countActiveItems(db, vendorId, excludeItemId) {
+  const filter = { vendorId: String(vendorId), status: "approved", isAvailable: true };
+  if (excludeItemId && isValidId(excludeItemId)) {
+    filter._id = { $ne: toObjectId(excludeItemId) };
+  }
+  return db.collection("menuItems").countDocuments(filter);
+}
+
+async function assertCanActivate(db, vendor, excludeItemId) {
+  if (!vendor) throw new ApiError(404, "Vendor not found for this item");
+  if (isPremiumUser(vendor)) return;
+  const count = await countActiveItems(db, vendor._id || vendor.id, excludeItemId);
+  if (count >= FREE_ACTIVE_LIMIT) {
     throw new ApiError(
       403,
-      "Premium is required to create products. Upgrade once to unlock product creation.",
-      { code: "PREMIUM_REQUIRED", upgradeRequired: true }
+      "Free plan allows a maximum of 3 active menu items. Upgrade to Premium for unlimited items.",
+      { code: "FREE_LIMIT_EXCEEDED", upgradeRequired: true, activeCount: count, limit: FREE_ACTIVE_LIMIT }
     );
   }
 }
@@ -108,7 +124,9 @@ module.exports = {
   toObjectId,
   pagination,
   isPremiumUser,
-  requirePremiumVendor,
+  FREE_ACTIVE_LIMIT,
+  countActiveItems,
+  assertCanActivate,
   serializeUser,
   findUserById,
   escapeRegex,

@@ -16,6 +16,7 @@ const {
   serializeUser,
   findUserById,
   isPremiumUser,
+  assertCanActivate,
   CATEGORIES,
 } = require("../utils/helpers");
 const { enrichItems } = require("./menuItems");
@@ -61,6 +62,7 @@ function createAdminRouter(ctx) {
     const item = await loadItem(req);
     if (item.status === "approved") throw new ApiError(400, "Item is already approved");
     const vendor = await findUserById(db, item.vendorId);
+    await assertCanActivate(db, vendor, item._id.toString());
     const updates = {
       status: "approved",
       updatedAt: new Date(),
@@ -93,6 +95,10 @@ function createAdminRouter(ctx) {
     }
     if (req.body?.isAvailable !== undefined) updates.isAvailable = Boolean(req.body.isAvailable);
     if (req.body?.isFeatured !== undefined) updates.isFeatured = Boolean(req.body.isFeatured);
+    if (updates.status === "approved" && item.status !== "approved") {
+      const vendor = await findUserById(db, item.vendorId);
+      await assertCanActivate(db, vendor, item._id.toString());
+    }
     await items().updateOne({ _id: item._id }, { $set: updates });
     const [enriched] = await enrichItems(db, [await items().findOne({ _id: item._id })]);
     res.json({ success: true, item: enriched });

@@ -18,7 +18,7 @@ const {
   escapeRegex,
   CATEGORIES,
   isPremiumUser,
-  requirePremiumVendor,
+  assertCanActivate,
 } = require("../utils/helpers");
 
 const PUBLIC_ITEM_FILTER = { status: "approved", isAvailable: true };
@@ -228,9 +228,10 @@ function createMenuItemsRouter(ctx) {
   // POST /api/menu-items - vendor creates (starts as pending)
   router.post("/", verifyToken, verifyRole("vendor"), asyncHandler(async (req, res) => {
     const data = validateItemPayload(req.body || {});
-    // Premium gate: only lifetime-Premium vendors may create products.
+    // Free-plan gate: Premium vendors are unlimited; Free vendors may
+    // submit only while under 3 active (approved+available) items.
     // Enforced here on the server — never trust a frontend premium flag.
-    requirePremiumVendor(req.user);
+    await assertCanActivate(db, req.user);
     const now = new Date();
     const doc = {
       vendorId: req.userId,
@@ -265,6 +266,11 @@ function createMenuItemsRouter(ctx) {
 
     const now = new Date();
     const updates = { ...data, updatedAt: now };
+
+    const togglingAvailable = data.isAvailable === true && item.isAvailable !== true;
+    if (togglingAvailable && item.status === "approved") {
+      await assertCanActivate(db, req.user, item._id.toString());
+    }
 
     const publicFields = ["itemName", "category", "description", "price", "location", "images"];
     const changedPublic = publicFields.some((f) => data[f] !== undefined && String(data[f]) !== String(item[f]));
