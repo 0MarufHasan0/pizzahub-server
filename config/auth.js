@@ -17,8 +17,14 @@ function createAuth(db, client) {
   const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
   const trustedOrigins = [
     clientUrl,
+    // Dev ports (Next.js picks 3000/3001/3002 depending on conflicts —
+    // auth POSTs from non-trusted origins are rejected, incl. sign-out)
     "http://localhost:3000",
     "http://127.0.0.1:3000",
+    "http://localhost:3001",
+    "http://127.0.0.1:3001",
+    "http://localhost:3002",
+    "http://127.0.0.1:3002",
   ];
 
   const socialProviders = {};
