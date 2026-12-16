@@ -199,6 +199,23 @@ function createMenuItemsRouter(ctx) {
   }
   router.get("/my", verifyToken, verifyRole("vendor"), asyncHandler(listMine));
 
+  // GET /api/menu-items/categories - dynamic category counts (public)
+  // Homepage "Pizza Categories" section uses this for live item counts.
+  router.get("/categories", asyncHandler(async (req, res) => {
+    const counts = await items()
+      .aggregate([
+        { $match: PUBLIC_ITEM_FILTER },
+        { $group: { _id: "$category", count: { $sum: 1 } } },
+      ])
+      .toArray();
+    const byCategory = Object.fromEntries(counts.map((c) => [c._id, c.count]));
+    res.json({
+      success: true,
+      categories: CATEGORIES.map((name) => ({ name, count: byCategory[name] || 0 })),
+      total: counts.reduce((sum, c) => sum + c.count, 0),
+    });
+  }));
+
   // GET /api/menu-items/:id - public detail (approved+available only)
   router.get("/:id", asyncHandler(async (req, res) => {
     if (!isValidId(req.params.id)) throw new ApiError(400, "Invalid item id");

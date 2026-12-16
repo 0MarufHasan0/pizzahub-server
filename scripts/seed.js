@@ -16,19 +16,19 @@ require("dotenv").config();
 
 const DEMO = {
   admin: { name: "Marketplace Admin", email: "admin@pizzahub.demo", password: "Admin123" },
-  vendor: { name: "Demo Vendor", email: "vendor@pizzahub.demo", password: "Vendor123", role: "vendor", businessName: "Demo Chotpoti House" },
+  vendor: { name: "Demo Vendor", email: "vendor@pizzahub.demo", password: "Vendor123", role: "vendor", businessName: "Demo Pizza Kitchen" },
   customer: { name: "Demo Customer", email: "customer@pizzahub.demo", password: "Customer123" },
 };
 
 const SEED_ITEMS = [
-  { itemName: "Classic Chotpoti", category: "Chotpoti", description: "Tangy chickpea chotpoti with tamarind chutney, cucumber, onion and a boiled egg.", price: 60, location: "Dhaka", images: ["https://images.unsplash.com/photo-1513104890138-7c749659a591?auto=format&fit=crop&w=1200&q=80"] },
-  { itemName: "Spicy Chotpoti Special", category: "Chotpoti", description: "Extra-green-chilli chotpoti with mustard oil, coriander and crispy onions.", price: 80, location: "Dhaka", images: ["https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?auto=format&fit=crop&w=1200&q=80"] },
-  { itemName: "Chotpoti with Fuska Shells", category: "Chotpoti", description: "Chotpoti served with crunchy fuska shells and a sweet-spicy water dip.", price: 90, location: "Chattogram", images: ["https://images.unsplash.com/photo-1574071318508-1cdbab80d002?auto=format&fit=crop&w=1200&q=80"] },
-  { itemName: "Egg Chotpoti Bowl", category: "Chotpoti", description: "Chotpoti topped with grated egg, chanachur crunch and lemon squeeze.", price: 70, location: "Sylhet", images: ["https://images.unsplash.com/photo-1513104890138-7c749659a591?auto=format&fit=crop&w=1200&q=80"] },
-  { itemName: "Classic Fuska (10 pcs)", category: "Fuska", description: "Crisp hollow fuska shells filled with spiced chickpeas, potato and tamarind water.", price: 50, location: "Dhaka", images: ["https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?auto=format&fit=crop&w=1200&q=80"] },
-  { itemName: "Doi Fuska", category: "Fuska", description: "Fuska topped with sweet yoghurt, chutneys and a dusting of chaat masala.", price: 100, location: "Dhaka", images: ["https://images.unsplash.com/photo-1574071318508-1cdbab80d002?auto=format&fit=crop&w=1200&q=80"] },
-  { itemName: "Chicken Fuska", category: "Fuska", description: "Fuska shells with seasoned chicken filling, onion, chilli and mint water.", price: 120, location: "Khulna", images: ["https://images.unsplash.com/photo-1513104890138-7c749659a591?auto=format&fit=crop&w=1200&q=80"] },
-  { itemName: "Jhal Fuska Platter", category: "Fuska", description: "Sharing platter of spicy fuska with extra tamarind dip and chanachur.", price: 150, location: "Dhaka", images: ["https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?auto=format&fit=crop&w=1200&q=80"] },
+  { itemName: "Margherita Wood-Fired Pizza", category: "Classic Pizzas", description: "San Marzano tomato, fresh mozzarella and basil on a blistered wood-fired crust.", price: 450, location: "Dhaka", images: ["https://images.unsplash.com/photo-1513104890138-7c749659a591?auto=format&fit=crop&w=1200&q=80"] },
+  { itemName: "Pepperoni Feast Pizza", category: "Meat Lovers", description: "Double pepperoni, mozzarella and oregano with our slow-cooked tomato base.", price: 650, location: "Dhaka", images: ["https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?auto=format&fit=crop&w=1200&q=80"] },
+  { itemName: "Garden Veggie Pizza", category: "Vegetarian Pizzas", description: "Bell peppers, mushrooms, red onion, sweet corn and olives over a garlic-herb base.", price: 520, location: "Chattogram", images: ["https://images.unsplash.com/photo-1574071318508-1cdbab80d002?auto=format&fit=crop&w=1200&q=80"] },
+  { itemName: "BBQ Chicken Pizza", category: "Specialty / Gourmet Pizzas", description: "Char-grilled chicken, smoked BBQ drizzle, caramelised onion and mozzarella.", price: 720, location: "Dhaka", images: ["https://images.unsplash.com/photo-1513104890138-7c749659a591?auto=format&fit=crop&w=1200&q=80"] },
+  { itemName: "Cheesy Garlic Bread", category: "Sides & Appetizers", description: "Wood-fired garlic bread loaded with mozzarella and parsley butter.", price: 220, location: "Sylhet", images: ["https://images.unsplash.com/photo-1574071318508-1cdbab80d002?auto=format&fit=crop&w=1200&q=80"] },
+  { itemName: "Tiramisu Cup", category: "Beverages & Desserts", description: "Classic Italian tiramisu with espresso-soaked layers and cocoa dusting.", price: 300, location: "Dhaka", images: ["https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?auto=format&fit=crop&w=1200&q=80"] },
+  { itemName: "Spicy Meat Supreme", category: "Meat Lovers", description: "Beef, chicken, pepperoni and jalapeno with a chilli-honey finish.", price: 780, location: "Khulna", images: ["https://images.unsplash.com/photo-1513104890138-7c749659a591?auto=format&fit=crop&w=1200&q=80"] },
+  { itemName: "Cold Coffee Frappe", category: "Beverages & Desserts", description: "Blended cold coffee with vanilla ice cream and a chocolate drizzle.", price: 250, location: "Dhaka", images: ["https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?auto=format&fit=crop&w=1200&q=80"] },
 ];
 
 function cookieHeaderFrom(res) {

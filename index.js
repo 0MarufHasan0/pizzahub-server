@@ -1,6 +1,6 @@
 // ============================================================
 //  PizzaHub Server — main entry point
-//  Chotpoti & Fuska Marketplace · Express API server
+//  PizzaHub · Express API server
 // ------------------------------------------------------------
 //  এই file-এর কাজ শুধু server সাজানো:
 //    1. Environment variables load করা

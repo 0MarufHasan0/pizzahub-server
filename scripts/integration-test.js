@@ -76,7 +76,7 @@ async function main() {
     const meBad = await api("GET", "/api/users/me", { token: "invalid.token.value" });
     check("invalid JWT -> 401", meBad.status === 401, `got ${meBad.status}`);
     const userCreate = await api("POST", "/api/menu-items", {
-      body: { itemName: "X Chotpoti", category: "Chotpoti", description: "x desc here", price: 50, location: "Dhaka", images: ["https://example.com/a.jpg"] },
+      body: { itemName: "X Pizza", category: "Classic Pizzas", description: "x desc here", price: 50, location: "Dhaka", images: ["https://example.com/a.jpg"] },
       cookie: customerLogin.cookie,
     });
     check("regular user cannot create products -> 403", userCreate.status === 403, `got ${userCreate.status}`);
@@ -94,7 +94,7 @@ async function main() {
     check("profile patch cannot escalate role/premium", escalate.data?.user?.role === "user" && escalate.data?.user?.premium === false, JSON.stringify(escalate.data?.user));
 
     console.log("== premium gate + menu + approval ==");
-    const gateBody = { itemName: "Gate Chotpoti", category: "Chotpoti", description: "should be blocked desc", price: 50, location: "Dhaka", images: ["https://example.com/a.jpg"] };
+    const gateBody = { itemName: "Gate Pizza", category: "Classic Pizzas", description: "should be blocked desc", price: 50, location: "Dhaka", images: ["https://example.com/a.jpg"] };
     const gated = await api("POST", "/api/menu-items", { body: gateBody, cookie: vendorSignup.cookie });
     check("non-Premium vendor cannot create product -> 403 PREMIUM_REQUIRED", gated.status === 403 && gated.data.code === "PREMIUM_REQUIRED", `got ${gated.status} ${JSON.stringify(gated.data)}`);
 
@@ -103,10 +103,10 @@ async function main() {
     await db.collection("user").updateOne({ email: "tvendor@pizzahub.demo" }, { $set: { premium: true, premiumActivatedAt: new Date() } });
 
     const itemBodies = [
-      { itemName: "Test Chotpoti 1", category: "Chotpoti", description: "Description number 1 here", price: 60, location: "Dhaka", images: ["https://example.com/a.jpg"] },
-      { itemName: "Test Fuska 2", category: "Fuska", description: "Description number 2 here", price: 40, location: "Dhaka", images: ["https://example.com/a.jpg"] },
-      { itemName: "Test Chotpoti 3", category: "Chotpoti", description: "Description number 3 here", price: 50, location: "Dhaka", images: ["https://example.com/a.jpg"] },
-      { itemName: "Test Fuska 4", category: "Fuska", description: "Description number 4 here", price: 30, location: "Dhaka", images: ["https://example.com/a.jpg"] },
+      { itemName: "Test Pizza 1", category: "Classic Pizzas", description: "Description number 1 here", price: 60, location: "Dhaka", images: ["https://example.com/a.jpg"] },
+      { itemName: "Test Pizza 2", category: "Meat Lovers", description: "Description number 2 here", price: 40, location: "Dhaka", images: ["https://example.com/a.jpg"] },
+      { itemName: "Test Pizza 3", category: "Vegetarian Pizzas", description: "Description number 3 here", price: 50, location: "Dhaka", images: ["https://example.com/a.jpg"] },
+      { itemName: "Test Sides 4", category: "Sides & Appetizers", description: "Description number 4 here", price: 30, location: "Dhaka", images: ["https://example.com/a.jpg"] },
     ];
     const itemIds = [];
     for (const b of itemBodies) {
@@ -115,9 +115,9 @@ async function main() {
       itemIds.push(r.data.item?.id);
     }
     const badCat = await api("POST", "/api/menu-items", {
-      body: { ...gateBody, itemName: "Bad Cat Item", category: "Classic Pizzas" }, cookie: vendorSignup.cookie,
+      body: { ...gateBody, itemName: "Bad Cat Item", category: "Chotpoti" }, cookie: vendorSignup.cookie,
     });
-    check("non-Chotpoti/Fuska category rejected -> 400", badCat.status === 400, `got ${badCat.status}`);
+    check("unknown category rejected -> 400", badCat.status === 400, `got ${badCat.status}`);
     const publicBefore = await api("GET", "/api/menu-items");
     check("pending items hidden from public list", publicBefore.data.items.length === 0, JSON.stringify(publicBefore.data.items?.length));
     for (let i = 0; i < 4; i++) {
@@ -126,10 +126,13 @@ async function main() {
     }
     const publicAfter = await api("GET", "/api/menu-items?sort=price-asc");
     check("public list returns 4 approved sorted price-asc", publicAfter.data.items.length === 4 && publicAfter.data.items[0].price === 30, JSON.stringify(publicAfter.data.items?.map((i) => i.price)));
-    const searchRes = await api("GET", "/api/menu-items?search=Fuska%202");
-    check("search finds item by name", searchRes.data.items.length === 1 && searchRes.data.items[0].itemName === "Test Fuska 2");
-    const catRes = await api("GET", "/api/menu-items?category=Fuska");
-    check("category filter Fuska -> 2", catRes.data.items.length === 2, `got ${catRes.data.items?.length}`);
+    const searchRes = await api("GET", "/api/menu-items?search=Pizza%202");
+    check("search finds item by name", searchRes.data.items.length === 1 && searchRes.data.items[0].itemName === "Test Pizza 2");
+    const catRes = await api("GET", "/api/menu-items?category=Meat%20Lovers");
+    check("category filter Meat Lovers -> 1", catRes.data.items.length === 1 && catRes.data.items[0].itemName === "Test Pizza 2", `got ${catRes.data.items?.length}`);
+    const catsRes = await api("GET", "/api/menu-items/categories");
+    const meatCat = catsRes.data.categories?.find((c) => c.name === "Meat Lovers");
+    check("dynamic categories endpoint (6 categories, live counts)", catsRes.status === 200 && catsRes.data.categories.length === 6 && meatCat?.count === 1 && catsRes.data.total === 4, JSON.stringify(catsRes.data.categories));
     const priceRes = await api("GET", "/api/menu-items?minPrice=45&maxPrice=55");
     check("price range filter", priceRes.data.items.length === 1 && priceRes.data.items[0].price === 50, JSON.stringify(priceRes.data.items?.map((i) => i.price)));
 

@@ -1,7 +1,14 @@
 const { ObjectId } = require("mongodb");
 
-// Marketplace categories (Chotpoti & Fuska Marketplace)
-const CATEGORIES = ["Chotpoti", "Fuska"];
+// Marketplace categories (PizzaHub)
+const CATEGORIES = [
+  "Classic Pizzas",
+  "Vegetarian Pizzas",
+  "Meat Lovers",
+  "Specialty / Gourmet Pizzas",
+  "Sides & Appetizers",
+  "Beverages & Desserts",
+];
 
 class ApiError extends Error {
   constructor(status, message, extra = {}) {

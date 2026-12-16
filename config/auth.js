@@ -39,7 +39,7 @@ function createAuth(db, client) {
   }
 
   return betterAuth({
-    appName: "Chotpoti & Fuska Marketplace",
+    appName: "PizzaHub",
     baseURL: process.env.BETTER_AUTH_URL || "http://localhost:5000",
     secret: process.env.BETTER_AUTH_SECRET,
     database: mongodbAdapter(db, { client, transaction: false }),
