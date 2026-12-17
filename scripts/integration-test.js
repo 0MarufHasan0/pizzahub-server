@@ -98,14 +98,17 @@ async function main() {
     const gated = await api("POST", "/api/menu-items", { body: gateBody, cookie: vendorSignup.cookie });
     check("free vendor can submit product (pending)", gated.status === 201 && gated.data.item.status === "pending", `got ${gated.status} ${JSON.stringify(gated.data)}`);
     const gateIds = [gated.data.item.id];
-    await api("PATCH", `/api/admin/menu-items/${gated.data.item.id}/approve`, { cookie: adminLogin.cookie });
+    // Pending submissions also consume free slots (max 3 posts total)
     for (const name of ["Free Pizza 2", "Free Pizza 3"]) {
       const fr = await api("POST", "/api/menu-items", { body: { ...gateBody, itemName: name }, cookie: vendorSignup.cookie });
+      check(`free vendor pending submission ${name} accepted`, fr.status === 201, `got ${fr.status}`);
       gateIds.push(fr.data.item.id);
-      await api("PATCH", `/api/admin/menu-items/${fr.data.item.id}/approve`, { cookie: adminLogin.cookie });
     }
     const overLimit = await api("POST", "/api/menu-items", { body: { ...gateBody, itemName: "Over Limit Pizza" }, cookie: vendorSignup.cookie });
-    check("free vendor blocked at 3 active items -> 403 FREE_LIMIT_EXCEEDED", overLimit.status === 403 && overLimit.data.code === "FREE_LIMIT_EXCEEDED", `got ${overLimit.status} ${JSON.stringify(overLimit.data)}`);
+    check("free vendor blocked at 3 posts (pending+approved) -> 403 FREE_LIMIT_EXCEEDED", overLimit.status === 403 && overLimit.data.code === "FREE_LIMIT_EXCEEDED", `got ${overLimit.status} ${JSON.stringify(overLimit.data)}`);
+    for (const gid of gateIds) {
+      await api("PATCH", `/api/admin/menu-items/${gid}/approve`, { cookie: adminLogin.cookie });
+    }
     for (const gid of gateIds) {
       await api("DELETE", `/api/menu-items/${gid}`, { cookie: vendorSignup.cookie });
     }

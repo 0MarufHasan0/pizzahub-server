@@ -19,6 +19,7 @@ const {
   CATEGORIES,
   isPremiumUser,
   assertCanActivate,
+  assertCanCreate,
 } = require("../utils/helpers");
 
 const PUBLIC_ITEM_FILTER = { status: "approved", isAvailable: true };
@@ -228,10 +229,10 @@ function createMenuItemsRouter(ctx) {
   // POST /api/menu-items - vendor creates (starts as pending)
   router.post("/", verifyToken, verifyRole("vendor"), asyncHandler(async (req, res) => {
     const data = validateItemPayload(req.body || {});
-    // Free-plan gate: Premium vendors are unlimited; Free vendors may
-    // submit only while under 3 active (approved+available) items.
+    // Free-plan gate (3 free posts): Premium vendors are unlimited; Free
+    // vendors may own at most 3 pending+approved items in total.
     // Enforced here on the server — never trust a frontend premium flag.
-    await assertCanActivate(db, req.user);
+    await assertCanCreate(db, req.user);
     const now = new Date();
     const doc = {
       vendorId: req.userId,

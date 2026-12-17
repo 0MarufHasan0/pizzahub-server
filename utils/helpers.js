@@ -66,6 +66,29 @@ async function countActiveItems(db, vendorId, excludeItemId) {
   return db.collection("menuItems").countDocuments(filter);
 }
 
+// Creation gate for the Free plan ("3 free posts"): pending AND approved
+// items both consume a free slot, so a free vendor cannot stack up
+// unlimited pending submissions. Rejected/inactive items don't count.
+async function countFreePlanItems(db, vendorId) {
+  return db.collection("menuItems").countDocuments({
+    vendorId: String(vendorId),
+    status: { $in: ["pending", "approved"] },
+  });
+}
+
+async function assertCanCreate(db, vendor) {
+  if (!vendor) throw new ApiError(404, "Vendor not found");
+  if (isPremiumUser(vendor)) return;
+  const count = await countFreePlanItems(db, vendor._id || vendor.id);
+  if (count >= FREE_ACTIVE_LIMIT) {
+    throw new ApiError(
+      403,
+      "Free plan allows a maximum of 3 menu items (pending + approved). Upgrade to Premium for unlimited items.",
+      { code: "FREE_LIMIT_EXCEEDED", upgradeRequired: true, activeCount: count, limit: FREE_ACTIVE_LIMIT }
+    );
+  }
+}
+
 async function assertCanActivate(db, vendor, excludeItemId) {
   if (!vendor) throw new ApiError(404, "Vendor not found for this item");
   if (isPremiumUser(vendor)) return;
@@ -126,7 +149,9 @@ module.exports = {
   isPremiumUser,
   FREE_ACTIVE_LIMIT,
   countActiveItems,
+  countFreePlanItems,
   assertCanActivate,
+  assertCanCreate,
   serializeUser,
   findUserById,
   escapeRegex,
