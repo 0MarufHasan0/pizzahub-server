@@ -16,8 +16,8 @@ let memoryServer = null;
 let initPromise = null;
 
 async function doInitDb() {
-  const uri = process.env.MONGODB_URI;
-  const dbName = process.env.DB_NAME || "pizzahub";
+  const uri = process.env.MONGODB_URI?.trim();
+  const dbName = (process.env.DB_NAME || "pizzahub").trim();
 
   if (uri) {
     // Cap the pool: on Vercel every warm function instance keeps its own

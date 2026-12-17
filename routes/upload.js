@@ -41,7 +41,7 @@ function createUploadRouter({ verifyToken }) {
     },
     asyncHandler(async (req, res) => {
       if (!req.file) throw new ApiError(400, "No image file provided");
-      const apiKey = process.env.IMGBB_API_KEY;
+      const apiKey = process.env.IMGBB_API_KEY?.trim();
       if (!apiKey) {
         throw new ApiError(503, "Image upload is not configured on the server (IMGBB_API_KEY missing)");
       }

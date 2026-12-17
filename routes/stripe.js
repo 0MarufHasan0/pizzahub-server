@@ -25,8 +25,9 @@ const { ApiError, asyncHandler, serializeUser, isPremiumUser } = require("../uti
 const { syncSubscription, upsertTransaction, subscriptionPrice } = require("../services/subscription");
 
 function getStripe() {
-  if (!process.env.STRIPE_SECRET_KEY) return null;
-  return new Stripe(process.env.STRIPE_SECRET_KEY);
+  const key = process.env.STRIPE_SECRET_KEY?.trim();
+  if (!key) return null;
+  return new Stripe(key);
 }
 
 function getClientUrl() {
@@ -146,7 +147,7 @@ function createStripeRouter(ctx) {
   // BEFORE express.json(), so signature verification uses the raw body.
   async function webhookHandler(req, res) {
     const stripe = getStripe();
-    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
     if (!stripe || !webhookSecret) {
       return res.status(503).json({ error: "Stripe webhook is not configured" });
     }
