@@ -1,6 +1,6 @@
-const { betterAuth } = require("better-auth");
-const { mongodbAdapter } = require("better-auth/adapters/mongodb");
-const { jwt, bearer } = require("better-auth/plugins");
+// better-auth ships ESM-only entry points (no CJS build), so it must be
+// loaded with dynamic import() — require() of it throws ERR_REQUIRE_ESM on
+// Node runtimes without require(esm) support (e.g. Vercel Node 20/22).
 
 // Fields a user must never set on themselves via signup/profile updates.
 // Premium is flipped only by the backend verify-payment flow; role and
@@ -23,10 +23,23 @@ function sanitizeRole(role) {
   return role === "vendor" ? "vendor" : "user";
 }
 
-function createAuth(db, client) {
-  const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
+async function createAuth(db, client) {
+  const [{ betterAuth }, { mongodbAdapter }, { jwt, bearer }] = await Promise.all([
+    import("better-auth"),
+    import("better-auth/adapters/mongodb"),
+    import("better-auth/plugins"),
+  ]);
+  const clientOrigins = (process.env.CLIENT_URL || "http://localhost:3000")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  // On Vercel, trust this deployment's own origin(s) automatically.
+  const vercelOrigins = [process.env.VERCEL_PROJECT_PRODUCTION_URL, process.env.VERCEL_URL]
+    .filter(Boolean)
+    .map((host) => `https://${host}`);
   const trustedOrigins = [
-    clientUrl,
+    ...clientOrigins,
+    ...vercelOrigins,
     // Dev ports (Next.js picks 3000/3001/3002 depending on conflicts —
     // auth POSTs from non-trusted origins are rejected, incl. sign-out)
     "http://localhost:3000",
@@ -50,7 +63,13 @@ function createAuth(db, client) {
 
   return betterAuth({
     appName: "PizzaHub",
-    baseURL: process.env.BETTER_AUTH_URL || "http://localhost:5000",
+    // On Vercel the production URL is injected automatically, so the first
+    // deploy works before BETTER_AUTH_URL is set to the real domain.
+    baseURL:
+      process.env.BETTER_AUTH_URL ||
+      (process.env.VERCEL_PROJECT_PRODUCTION_URL
+        ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+        : "http://localhost:5000"),
     secret: process.env.BETTER_AUTH_SECRET,
     database: mongodbAdapter(db, { client, transaction: false }),
     trustedOrigins,
@@ -113,6 +132,14 @@ function createAuth(db, client) {
     },
     advanced: {
       useSecureCookies: process.env.NODE_ENV === "production",
+      // Deployed client/server live on different vercel.app subdomains,
+      // which browsers treat as CROSS-SITE (vercel.app is a public suffix).
+      // SameSite=Lax cookies are then withheld on fetch requests, so the
+      // session appears lost right after sign-in. Production therefore
+      // needs SameSite=None + Secure. Local dev stays Lax over HTTP.
+      ...(process.env.NODE_ENV === "production"
+        ? { defaultCookieAttributes: { sameSite: "none", secure: true } }
+        : {}),
     },
   });
 }
