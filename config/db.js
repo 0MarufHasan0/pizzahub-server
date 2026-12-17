@@ -20,7 +20,9 @@ async function doInitDb() {
   const dbName = process.env.DB_NAME || "pizzahub";
 
   if (uri) {
-    client = new MongoClient(uri);
+    // Cap the pool: on Vercel every warm function instance keeps its own
+    // client, so the driver default (100) could exhaust Atlas connections.
+    client = new MongoClient(uri, { maxPoolSize: 10 });
     await client.connect();
     db = client.db(dbName);
     console.log(`[db] Connected to MongoDB (Atlas/provided URI), db=${dbName}`);

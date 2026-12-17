@@ -4,8 +4,16 @@
 //  verifyRole   -> role check করে (customer/vendor/admin)
 //  verifyAdmin  -> একটাই middleware: verify + admin role check
 // ============================================================
-const { fromNodeHeaders } = require("better-auth/node");
 const { ApiError, findUserById } = require("../utils/helpers");
+
+// "better-auth/node" is ESM-only: load lazily via dynamic import() (cached).
+let fromNodeHeadersPromise = null;
+function loadFromNodeHeaders() {
+  if (!fromNodeHeadersPromise) {
+    fromNodeHeadersPromise = import("better-auth/node").then((m) => m.fromNodeHeaders);
+  }
+  return fromNodeHeadersPromise;
+}
 
 // JWT verification middleware (Assignment 9 §18):
 // 1. If an Authorization: Bearer <jwt> header is present, verify it with
@@ -28,6 +36,7 @@ function createAuthMiddleware(auth, db) {
         if (!payload?.sub) throw new ApiError(401, "Invalid or expired token");
         userId = payload.sub;
       } else {
+        const fromNodeHeaders = await loadFromNodeHeaders();
         const session = await auth.api.getSession({
           headers: fromNodeHeaders(req.headers),
         });

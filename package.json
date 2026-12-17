@@ -4,6 +4,9 @@
   "description": "PizzaHub Express API server (Assignment 9 - Category 009)",
   "type": "commonjs",
   "main": "index.js",
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "start": "node index.js",
     "dev": "node index.js",

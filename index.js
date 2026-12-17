@@ -16,7 +16,8 @@ require("dotenv").config();
 // ---------------- Imports ----------------
 const express = require("express");
 const cors = require("cors");
-const { toNodeHandler } = require("better-auth/node");
+// NOTE: "better-auth/node" is ESM-only — loaded via dynamic import() in
+// start() below (require() throws ERR_REQUIRE_ESM on some Node runtimes).
 const { initDb, closeDb } = require("./config/db");
 const { createAuth } = require("./config/auth");
 const { createAuthMiddleware } = require("./middleware/auth");
@@ -30,12 +31,16 @@ const { createUploadRouter } = require("./routes/upload");
 const { createStripeRouter } = require("./routes/stripe");
 
 // ---------------- Start server ----------------
-async function start() {
+// listen=false on Vercel serverless (see handler at the bottom): build the
+// Express app without binding a port — Vercel invokes it per request.
+async function start(options = {}) {
+  const { listen = true } = options;
   // Step 1: MongoDB connect (same connection Better Auth + সব API ব্যবহার করে)
   const { client, db } = await initDb();
 
   // Step 2: Better Auth তৈরি (MongoDB adapter + Google + JWT plugin)
-  const auth = createAuth(db, client);
+  const auth = await createAuth(db, client);
+  const { toNodeHandler } = await import("better-auth/node");
 
   // Step 3: Auth middleware তৈরি (verifyToken / verifyRole / verifyAdmin)
   const { verifyToken, verifyRole, verifyAdmin } = createAuthMiddleware(auth, db);
@@ -71,6 +76,45 @@ async function start() {
   // Step 5: Health check route (server ঠিকমতো চলছে কিনা দেখার জন্য)
   app.get("/api/health", (req, res) => {
     res.json({ success: true, service: "pizzahub-server", status: "ok" });
+  });
+
+  // Root route (on Vercel every path is routed to this app, so "/" lands
+  // here directly instead of falling through to the 404 handler).
+  // Browsers get a simple HTML front page; API clients still get JSON.
+  app.get("/", (req, res) => {
+    const accept = req.get("accept") || "";
+    if (accept.includes("text/html")) {
+      return res.type("html").send(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PizzaHub Server</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; min-height: 100vh; display: grid; place-items: center; background: #fff7ed; color: #1c1917; }
+  main { text-align: center; padding: 2rem; }
+  h1 { font-size: 2rem; margin: 0 0 .5rem; }
+  p { margin: 0; color: #57534e; }
+  a { color: #c2410c; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Your server working</h1>
+  <p>PizzaHub API is up &mdash; check <a href="/api/health">/api/health</a></p>
+</main>
+</body>
+</html>`);
+    }
+    res.json({
+      success: true,
+      message: "Your server working",
+      service: "pizzahub-server",
+      status: "ok",
+      health: "/api/health",
+      auth: "/api/auth",
+      docs: "See README.md",
+    });
   });
 
   // Step 6: Better Auth mount
@@ -116,21 +160,24 @@ async function start() {
     });
   });
 
-  // Step 13: Server চালু করা
-  const port = process.env.PORT || 5000;
-  const server = app.listen(port, () => {
-    console.log(`[server] PizzaHub API listening on http://localhost:${port}`);
-  });
-
-  // Step 14: Graceful shutdown (Ctrl+C দিলে Mongo connection বন্ধ হবে)
-  const shutdown = async () => {
-    server.close(async () => {
-      await closeDb().catch(() => {});
-      process.exit(0);
+  // Step 13: Server চালু করা (local/long-running only; skipped on Vercel)
+  let server = null;
+  if (listen) {
+    const port = process.env.PORT || 5000;
+    server = app.listen(port, () => {
+      console.log(`[server] PizzaHub API listening on http://localhost:${port}`);
     });
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+
+    // Step 14: Graceful shutdown (Ctrl+C দিলে Mongo connection বন্ধ হবে)
+    const shutdown = async () => {
+      server.close(async () => {
+        await closeDb().catch(() => {});
+        process.exit(0);
+      });
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+  }
 
   return { app, server, auth, db };
 }
@@ -142,4 +189,41 @@ if (require.main === module) {
   });
 }
 
-module.exports = { start };
+// ---------------- Serverless handler (Vercel) ----------------
+// Vercel's Express framework preset invokes this file's default export as a
+// (req, res) handler for every request. The app is built lazily once per
+// warm instance (listen=false — Vercel owns the socket); the Mongo client
+// is likewise cached in config/db.js, so setup cost is cold-start only.
+let cachedApp = null;
+let appPromise = null;
+
+async function handler(req, res) {
+  try {
+    if (!cachedApp) {
+      if (!appPromise) {
+        appPromise = start({ listen: false })
+          .then(({ app }) => {
+            cachedApp = app;
+            return app;
+          })
+          .catch((err) => {
+            appPromise = null; // allow retry on the next request
+            throw err;
+          });
+      }
+      await appPromise;
+    }
+    return cachedApp(req, res);
+  } catch (err) {
+    console.error("[serverless] Failed to initialize app:", err);
+    if (!res.headersSent) {
+      res.statusCode = 500;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ success: false, message: "Internal server error" }));
+    }
+  }
+}
+
+module.exports = handler;
+module.exports.default = handler;
+module.exports.start = start;
