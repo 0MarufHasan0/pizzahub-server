@@ -4,6 +4,7 @@
 // ============================================================
 const express = require("express");
 const multer = require("multer");
+const { ObjectId } = require("mongodb");
 const { ApiError, asyncHandler } = require("../utils/helpers");
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -21,7 +22,7 @@ const upload = multer({
   },
 });
 
-function createUploadRouter({ verifyToken }) {
+function createUploadRouter({ verifyToken, db }) {
   const router = express.Router();
 
   // POST /api/upload/image - server-side ImgBB upload (key never leaves server)
@@ -42,37 +43,78 @@ function createUploadRouter({ verifyToken }) {
     asyncHandler(async (req, res) => {
       if (!req.file) throw new ApiError(400, "No image file provided");
       const apiKey = process.env.IMGBB_API_KEY?.trim();
-      if (!apiKey) {
-        throw new ApiError(503, "Image upload is not configured on the server (IMGBB_API_KEY missing)");
+
+      // Primary path: ImgBB (key never leaves the server).
+      let imgbbData = null;
+      let imgbbError = null;
+      if (apiKey) {
+        try {
+          const form = new FormData();
+          const blob = new Blob([req.file.buffer], { type: req.file.mimetype });
+          form.append("image", blob, req.file.originalname || "image.jpg");
+          if (req.file.originalname) form.append("name", req.file.originalname);
+          const response = await fetch(
+            `https://api.imgbb.com/1/upload?key=${encodeURIComponent(apiKey)}`,
+            { method: "POST", body: form }
+          );
+          const data = await response.json().catch(() => null);
+          if (response.ok && data?.data?.url) {
+            imgbbData = data.data;
+          } else {
+            imgbbError = data?.error?.message || `ImgBB HTTP ${response.status}`;
+          }
+        } catch (err) {
+          imgbbError = err.message || "ImgBB upload service is unreachable";
+        }
+      } else {
+        imgbbError = "IMGBB_API_KEY is not configured";
       }
 
-      const form = new FormData();
-      const blob = new Blob([req.file.buffer], { type: req.file.mimetype });
-      form.append("image", blob, req.file.originalname || "image.jpg");
-      if (req.file.originalname) form.append("name", req.file.originalname);
-
-      let response;
-      try {
-        response = await fetch(`https://api.imgbb.com/1/upload?key=${encodeURIComponent(apiKey)}`, {
-          method: "POST",
-          body: form,
+      if (imgbbData) {
+        return res.status(201).json({
+          success: true,
+          source: "imgbb",
+          url: imgbbData.url,
+          displayUrl: imgbbData.display_url || imgbbData.url,
+          thumbUrl: imgbbData.thumb?.url || null,
         });
-      } catch {
-        throw new ApiError(502, "Image upload service is unreachable");
       }
 
-      const data = await response.json().catch(() => null);
-      if (!response.ok || !data?.data?.url) {
-        const message = data?.error?.message || "ImgBB upload failed";
-        throw new ApiError(502, message);
-      }
-
-      res.status(201).json({
-        success: true,
-        url: data.data.url,
-        displayUrl: data.data.display_url || data.data.url,
-        thumbUrl: data.data.thumb?.url || null,
+      // Fallback: ImgBB unavailable/rejecting — store the (browser-compressed)
+      // image in MongoDB so uploads keep working, served by GET below.
+      // ImgBB is tried again on every upload, so this only applies while
+      // ImgBB itself is down or the key is rejected.
+      console.warn(`[upload] ImgBB unavailable (${imgbbError}) — storing image in database instead`);
+      const inserted = await db.collection("images").insertOne({
+        data: req.file.buffer,
+        mime: req.file.mimetype,
+        size: req.file.buffer.length,
+        ownerId: req.userId,
+        createdAt: new Date(),
       });
+      const base = (process.env.BETTER_AUTH_URL || `http://${req.get("host")}`).replace(/\/$/, "");
+      const url = `${base}/api/upload/image/${inserted.insertedId}`;
+      return res.status(201).json({
+        success: true,
+        source: "database-fallback",
+        url,
+        displayUrl: url,
+        thumbUrl: null,
+        warning: "ImgBB is currently unavailable — image stored on this server instead",
+      });
+    })
+  );
+
+  // GET /api/upload/image/:id - serve a fallback-stored image (public photos)
+  router.get(
+    "/image/:id",
+    asyncHandler(async (req, res) => {
+      if (!ObjectId.isValid(req.params.id)) throw new ApiError(404, "Image not found");
+      const doc = await db.collection("images").findOne({ _id: new ObjectId(req.params.id) });
+      if (!doc) throw new ApiError(404, "Image not found");
+      res.set("Content-Type", doc.mime || "image/jpeg");
+      res.set("Cache-Control", "public, max-age=31536000, immutable");
+      res.send(doc.data?.buffer || doc.data);
     })
   );
 
