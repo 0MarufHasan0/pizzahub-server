@@ -30,6 +30,12 @@ function getStripe() {
   return new Stripe(key);
 }
 
+function getPriceId() {
+  // Trim defensively: dashboard pastes can carry a trailing newline,
+  // which makes Stripe report "No such price: 'price_...\\n'".
+  return process.env.STRIPE_PRICE_ID?.trim() || null;
+}
+
 function getClientUrl() {
   return (process.env.CLIENT_URL || "http://localhost:3000").replace(/\/$/, "");
 }
@@ -60,7 +66,7 @@ function createStripeRouter(ctx) {
     asyncHandler(async (req, res) => {
       const stripe = getStripe();
       if (!stripe) throw new ApiError(503, "Stripe is not configured on the server (STRIPE_SECRET_KEY missing)");
-      const priceId = process.env.STRIPE_PRICE_ID;
+      const priceId = getPriceId();
       if (!priceId) throw new ApiError(503, "Premium price is not configured (STRIPE_PRICE_ID missing)");
 
       if (isPremiumUser(req.user)) {
@@ -193,7 +199,7 @@ function createStripeRouter(ctx) {
           obj.metadata?.vendorId || obj.metadata?.userId || obj.client_reference_id ||
           obj.subscription_data?.metadata?.vendorId || obj.subscription_data?.metadata?.userId;
         const sub = await stripe.subscriptions.retrieve(obj.subscription);
-        const expectedPriceId = process.env.STRIPE_PRICE_ID;
+        const expectedPriceId = getPriceId();
         const { priceId } = subscriptionPrice(sub);
         if (expectedPriceId && priceId && priceId !== expectedPriceId) {
           console.error(`[stripe] Checkout ${obj.id} price mismatch: ${priceId} != ${expectedPriceId}`);
@@ -259,7 +265,7 @@ function createStripeRouter(ctx) {
               stripeSubscriptionId: null,
               stripeSessionId: null,
               stripeEventId: event.id,
-              priceId: process.env.STRIPE_PRICE_ID || null,
+              priceId: getPriceId(),
               amount: obj.amount_due != null ? obj.amount_due / 100 : null,
               currency: obj.currency || "usd",
               plan: "premium_subscription",
