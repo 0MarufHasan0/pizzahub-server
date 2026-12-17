@@ -25,6 +25,43 @@ routes/             users, vendors, menuItems, orders, admin, dashboard,
 scripts/            seed.js (demo data) · integration-test.js (npm test)
 ```
 
+## Project structure
+
+```
+pizzahub-server/
+├── index.js                  # Entry point: DB -> Better Auth -> routers -> listen (or Vercel handler)
+├── vercel.json               # Vercel function config (maxDuration 60)
+├── package.json              # Scripts: dev · start · seed · test · stripe:listen · check
+├── .env.example              # All env var names with safe placeholders
+├── README.md                 # This file
+├── PROJECT_CONTEXT.md        # Full architecture documentation
+├── config/
+│   ├── db.js                 # Single cached MongoClient + indexes (shared by Auth + APIs)
+│   └── auth.js               # Better Auth factory (roles, premium fields, Google, JWT plugin)
+├── middleware/
+│   └── auth.js               # verifyToken · verifyRole · verifyAdmin
+├── routes/
+│   ├── users.js              # /api/users — profile, admin user list/block
+│   ├── vendors.js            # /api/vendors — restaurant profile, my-menu-items
+│   ├── menuItems.js          # /api/menu-items — public catalogue + vendor CRUD, categories
+│   ├── orders.js             # /api/orders — quantity orders, accept/cancel/complete
+│   ├── admin.js              # /api/admin — approvals, orders, transactions (verifyAdmin)
+│   ├── dashboard.js          # /api/dashboard/user|vendor|admin — statistics + chart series
+│   ├── stripe.js             # /api/stripe — subscription Checkout + verified webhook
+│   └── upload.js             # /api/upload — ImgBB upload (+ database fallback serving)
+├── services/
+│   └── subscription.js       # Stripe subscription -> user document sync (webhook-driven)
+├── utils/
+│   └── helpers.js            # ApiError, pagination, premium + free-plan limit logic
+└── scripts/
+    ├── seed.js               # Demo admin/vendor/customer + 8 products + 1 order
+    └── integration-test.js   # npm test — 48-check suite on in-memory MongoDB (port 5055)
+```
+
+Data flow: Next.js client (sibling repo) → HTTP + session cookie/JWT → this Express
+server → MongoDB Atlas. Better Auth is mounted at `/api/auth` on this same server;
+there are no Next.js API routes anywhere.
+
 ## Key flows
 
 ### Premium subscription via verified webhooks
@@ -111,20 +148,73 @@ Collections: Better Auth’s + `menuItems`, `orders`, `transactions`
 
 ## Install & run locally
 
+**Prerequisites:** Node.js 24+ and npm. MongoDB Atlas is recommended (free cluster
+works); without `MONGODB_URI` the server falls back to in-memory MongoDB for quick
+local trials (data lost on restart — never used in production).
+
 ```bash
-# from pizzahub-server/
+# 1) Get the code and install dependencies LOCALLY (into node_modules/)
+git clone https://github.com/0MarufHasan0/pizzahub-server.git
+cd pizzahub-server
 npm install
-cp .env.example .env       # MONGODB_URI (Atlas), BETTER_AUTH_SECRET, etc.
-npm run dev                # http://localhost:5000 (npm start in production)
-npm test                   # 48-check integration suite (in-memory Mongo)
-npm run seed               # demo data (own in-process server; ephemeral in memory mode)
+
+# 2) Create your local env file (never commit .env)
+cp .env.example .env        # Windows PowerShell: Copy-Item .env.example .env
 ```
 
-Persistent seeding against a running Atlas-backed API:
-`SEED_BASE_URL=http://localhost:5000 npm run seed` (PowerShell:
-`$env:SEED_BASE_URL="http://localhost:5000"; npm run seed`).
+Fill `.env` with at least these values:
+
+```env
+PORT=5000
+NODE_ENV=development
+MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/?retryWrites=true&w=majority
+DB_NAME=pizzahub
+BETTER_AUTH_URL=http://localhost:5000
+CLIENT_URL=http://localhost:3000
+```
+
+- Generate `BETTER_AUTH_SECRET` with:
+  `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
+  and paste the output as its value.
+- Atlas: Database → Connect → Drivers gives the URI above. In
+  **Network Access**, allow your current IP (or `0.0.0.0/0` for quick dev) or
+  connections will time out. Type values manually if possible — a trailing
+  newline in `DB_NAME` silently creates a different database.
+- Optional integrations (only needed for those features): `GOOGLE_CLIENT_ID/SECRET`
+  (Google login; callback `<your-server-url>/api/auth/callback/google`),
+  `STRIPE_SECRET_KEY` + recurring `STRIPE_PRICE_ID` (Premium),
+  `STRIPE_WEBHOOK_SECRET` (see webhook testing below), `IMGBB_API_KEY` (uploads).
+
+```bash
+# 3) Run the API
+npm run dev                 # -> http://localhost:5000
+curl http://localhost:5000/api/health   # -> {"success":true,"status":"ok"}
+
+# 4) Optional: demo data, tests, webhook listening
+npm run seed                # demo accounts + 8 approved products + 1 order
+npm test                    # 48-check integration suite (in-memory Mongo, port 5055)
+npm run stripe:listen       # local Stripe webhook forwarding (see below)
+```
+
+Useful scripts: `dev` (local server), `start` (production-style node),
+`seed`, `test`, `stripe:listen`, `check` (syntax-check all server files).
+
+**Seeding modes:** plain `npm run seed` boots its own in-process server — with no
+`MONGODB_URI` the data is ephemeral. For persistent demo data against a running
+Atlas-backed API use `SEED_BASE_URL=http://localhost:5000 npm run seed`
+(PowerShell: `$env:SEED_BASE_URL="http://localhost:5000"; npm run seed`) while
+`npm run dev` is running. Demo logins are documented in the seed output and
+must be changed/removed before any production use.
+
+**Local Stripe webhooks:** set `STRIPE_API_KEY` in your shell to your test secret,
+run `npm run stripe:listen`, copy the printed `whsec_…` into `.env` as
+`STRIPE_WEBHOOK_SECRET`, restart the API, then pay with test card
+`4242 4242 4242 4242` — Premium activates from the forwarded webhook events.
 Without `MONGODB_URI`, dev uses in-memory MongoDB (data lost on restart);
 production requires `MONGODB_URI`.
+
+**Run the full app locally:** start this server (`npm run dev`) and the sibling
+client repo (`npm run dev -- -p 3001`), then open http://localhost:3001.
 
 ## Environment variables
 
